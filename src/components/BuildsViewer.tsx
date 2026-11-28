@@ -20,9 +20,14 @@ import {
   Crosshair,
   TrendingUp,
   Layers,
+  Users,
+  ChevronDown,
+  X,
+  GitBranch,
 } from 'lucide-react';
 import { RUNE_TREES_META } from '../data/starterRunes';
 import { LoLImage } from './LoLImage';
+import { ChampionSelectModal } from './ChampionSelectModal';
 import { soundEffects } from '../utils/audio';
 
 const ROLES: { key: LoLRole; label: string }[] = [
@@ -35,10 +40,14 @@ const ROLES: { key: LoLRole; label: string }[] = [
 
 interface BuildsViewerProps {
   champion: LoLChampion;
+  allChampions: LoLChampion[];
   currentRole: LoLRole;
   draft: DraftState;
   compAnalysis: CompAnalysis;
   onSelectRole: (role: LoLRole) => void;
+  onSelectPlayerChampion: (champ: LoLChampion) => void;
+  onSelectEnemyLaner: (champ: LoLChampion | null) => void;
+  onOpenDraftSyncModal: () => void;
   builds: LoLBuild[];
   isGeneratingAi: boolean;
   aiError?: string | null;
@@ -47,10 +56,14 @@ interface BuildsViewerProps {
 
 export const BuildsViewer: React.FC<BuildsViewerProps> = ({
   champion,
+  allChampions,
   currentRole,
   draft,
   compAnalysis,
   onSelectRole,
+  onSelectPlayerChampion,
+  onSelectEnemyLaner,
+  onOpenDraftSyncModal,
   builds,
   isGeneratingAi,
   aiError,
@@ -59,29 +72,46 @@ export const BuildsViewer: React.FC<BuildsViewerProps> = ({
   const [activeTab, setActiveTab] = useState<number>(0);
   const [copied, setCopied] = useState<boolean>(false);
   const [inspectedItem, setInspectedItem] = useState<LoLItem | null>(null);
+  const [pickerTarget, setPickerTarget] = useState<'player' | 'opponent' | null>(null);
 
   if (!builds || builds.length === 0) {
     return null;
   }
 
-  const currentBuild = builds[activeTab] || builds[0];
+  const safeTab = activeTab < builds.length ? activeTab : 0;
+  const currentBuild = builds[safeTab] || builds[0];
   const recommendedIndex = builds.findIndex(b => b.isRecommendedForGame);
   const recommendedBuild = recommendedIndex >= 0 ? builds[recommendedIndex] : builds[0];
 
-  const sixItems = (currentBuild.fullItems && currentBuild.fullItems.length > 0
-    ? currentBuild.fullItems
-    : [...(currentBuild.coreItems || []), ...(currentBuild.lateItems || [])]
-  ).slice(0, 6);
+  const isSupportBuild = Boolean(currentBuild.supportQuestItem);
+  const expectedItemCount = isSupportBuild ? 5 : 6;
+  const legendaries = (
+    currentBuild.fullItems && currentBuild.fullItems.length > 0
+      ? currentBuild.fullItems
+      : [...(currentBuild.coreItems || []), ...(currentBuild.lateItems || [])]
+  ).slice(0, expectedItemCount);
 
   const totalGold =
-    (currentBuild.boots?.gold || 0) + sixItems.reduce((acc, item) => acc + (item?.gold || 0), 0);
+    (currentBuild.boots?.gold || 0) +
+    (currentBuild.supportQuestItem?.gold || 0) +
+    legendaries.reduce((acc, item) => acc + (item?.gold || 0), 0);
 
   const primaryTreeMeta = RUNE_TREES_META[currentBuild.runes.primaryTree] || RUNE_TREES_META.Precision;
   const secondaryTreeMeta = RUNE_TREES_META[currentBuild.runes.secondaryTree] || RUNE_TREES_META.Resolve;
 
   const enemyLaner = draft.enemies[currentRole];
+  const roleStats = champion.globalRoleStats?.[currentRole];
 
-  // Déduire l'ordre de max (hors R) pour l'en-tête lisible
+  const pickedCount =
+    Object.values(draft.allies).filter(Boolean).length +
+    Object.values(draft.enemies).filter(Boolean).length;
+
+  const unavailableIds = new Set<string>();
+  Object.values(draft.allies).forEach(c => { if (c) unavailableIds.add(c.id); });
+  Object.values(draft.enemies).forEach(c => { if (c) unavailableIds.add(c.id); });
+  (draft.bans.blue || []).forEach(c => { if (c) unavailableIds.add(c.id); });
+  (draft.bans.red || []).forEach(c => { if (c) unavailableIds.add(c.id); });
+
   const counts: Record<'Q' | 'W' | 'E', number[]> = { Q: [], W: [], E: [] };
   currentBuild.skillOrder.forEach((k, idx) => {
     if (k !== 'R') counts[k].push(idx + 1);
@@ -94,8 +124,10 @@ export const BuildsViewer: React.FC<BuildsViewerProps> = ({
 
   const getTabIcon = (build: LoLBuild) => {
     switch (build.type) {
-      case 'META':
+      case 'VIABLE_1':
         return <Trophy className="w-4 h-4 text-[#C8AA6E] shrink-0" />;
+      case 'VIABLE_2':
+        return <GitBranch className="w-4 h-4 text-emerald-400 shrink-0" />;
       case 'CARRY':
         return <Crosshair className="w-4 h-4 text-[#E84057] shrink-0" />;
       case 'BRUISER':
@@ -111,11 +143,15 @@ export const BuildsViewer: React.FC<BuildsViewerProps> = ({
 
   const handleCopyBuild = () => {
     soundEffects.playSelect();
+    const questLine = currentBuild.supportQuestItem
+      ? `\nÉvolution Atlas (Quête Support) : ${currentBuild.supportQuestItem.name}`
+      : '';
     const text = `=== ${currentBuild.title} ===
 Type : ${currentBuild.badgeLabel}
 Recommandé pour la game : ${currentBuild.isRecommendedForGame ? 'OUI' : 'Optionnel'}
+Starter : ${currentBuild.starterItems?.[0]?.name || 'Standard'}${questLine}
 Botte dédiée : ${currentBuild.boots?.name}
-6 Objets complets : ${sixItems.map((it, i) => `${i + 1}. ${it.name}`).join(' > ')} (Total: ${totalGold} PO)
+Objets complets (${legendaries.length}) : ${legendaries.map((it, i) => `${i + 1}. ${it.name}`).join(' > ')} (Total: ${totalGold} PO)
 Runes : ${primaryTreeMeta.name} (${currentBuild.runes.primaryKeystone.name}) / ${secondaryTreeMeta.name}
 Ordre des Sorts : R > ${sortedMaxOrder.join(' > ')}
 Combo : ${currentBuild.coachNotes?.combo || currentBuild.geminiTips.combo}`;
@@ -136,73 +172,166 @@ Combo : ${currentBuild.coachNotes?.combo || currentBuild.geminiTips.combo}`;
     downloadAnchor.remove();
   };
 
+  const brokenTabIdx = builds.findIndex(b => b.type === 'BROKEN_AI');
+  const resolvedBrokenIdx = brokenTabIdx >= 0 ? brokenTabIdx : builds.length - 1;
+
   return (
     <div className="bg-[#091428] border border-slate-800 rounded-xl p-4 sm:p-6 space-y-5">
-      {/* === 1. TOP COCKPIT HEADER : CHAMPION + LANE + ACTIONS === */}
-      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 pb-4 border-b border-slate-800">
-        <div className="flex items-center gap-3.5 min-w-0">
-          <div className="w-14 h-14 rounded-lg overflow-hidden bg-slate-900 border border-[#C8AA6E]/70 shrink-0">
-            <LoLImage
-              src={champion.iconUrl}
-              alt={champion.name}
-              fallbackIcon="champion"
-              className="w-full h-full object-cover"
-            />
-          </div>
-          <div className="min-w-0">
-            <div className="flex items-baseline gap-2 flex-wrap">
-              <h2 className="text-xl sm:text-2xl font-bold text-[#F0E6D2] font-hextech tracking-wide">
-                {champion.name}
-              </h2>
-              <span className="text-xs text-slate-400 truncate">{champion.title}</span>
-            </div>
-            <div className="flex items-center gap-2 mt-1 text-xs text-slate-400 font-mono tabular-nums flex-wrap">
-              <span className="text-[#0AC8B9] font-semibold">
-                Profil {champion.damageProfile || 'AD'}
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>PV {champion.stats.hp}</span>
-              <span aria-hidden="true">·</span>
-              <span>AD {champion.stats.attackdamage}</span>
-              <span aria-hidden="true">·</span>
-              <span>ARM {champion.stats.armor}</span>
-              <span aria-hidden="true">·</span>
-              <span>MS {champion.stats.movespeed}</span>
-              {enemyLaner && (
-                <>
+      {/* === 1. COCKPIT SUPÉRIEUR : SÉLECTION CHAMPION DIRECTE + RÔLE + OPPOSANT DIRECT + POPUP 5V5 === */}
+      <div className="space-y-4 pb-4 border-b border-slate-800">
+        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+          {/* Sélecteur Champion Joueur + Opposant Direct */}
+          <div className="flex flex-wrap items-center gap-3 min-w-0">
+            {/* Bouton Champion Actif (Ouvre le sélecteur direct sur Tab 1) */}
+            <button
+              type="button"
+              onClick={() => {
+                soundEffects.playSelect();
+                setPickerTarget('player');
+              }}
+              className="group flex items-center gap-3.5 p-2 pr-3.5 rounded-lg bg-[#050B14] border border-[#C8AA6E]/60 hover:border-[#C8AA6E] transition-colors text-left cursor-pointer min-w-0"
+              title="Cliquer pour changer votre champion directement"
+            >
+              <div className="w-12 h-12 rounded-md overflow-hidden bg-slate-900 border border-[#C8AA6E]/70 shrink-0">
+                <LoLImage
+                  src={champion.iconUrl}
+                  alt={champion.name}
+                  fallbackIcon="champion"
+                  className="w-full h-full object-cover"
+                />
+              </div>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="text-lg sm:text-xl font-bold text-[#F0E6D2] font-hextech tracking-wide truncate">
+                    {champion.name}
+                  </span>
+                  <ChevronDown className="w-4 h-4 text-[#C8AA6E] group-hover:translate-y-0.5 transition-transform shrink-0" />
+                </div>
+                <div className="flex items-center gap-1.5 text-[11px] font-mono text-slate-400 tabular-nums flex-wrap">
+                  <span className="text-[#0AC8B9] font-semibold">
+                    {champion.damageProfile || 'AD'}
+                  </span>
                   <span aria-hidden="true">·</span>
-                  <span className="text-rose-300">vs {enemyLaner.name}</span>
-                </>
+                  <span>{champion.attackType === 'RANGED' ? 'Distance' : 'Mêlée'}</span>
+                  {champion.stats.mp === 0 && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>Sans mana</span>
+                    </>
+                  )}
+                  {roleStats?.playRate && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="text-slate-300">
+                        Pick {roleStats.playRate.toFixed(1)}%
+                        {roleStats.winRate ? ` · Win ${roleStats.winRate.toFixed(1)}%` : ''}
+                      </span>
+                    </>
+                  )}
+                </div>
+              </div>
+            </button>
+
+            <span className="text-xs font-hextech font-bold text-[#C8AA6E] hidden sm:inline">VS</span>
+
+            {/* Slot Visuel Direct Opposant de Lane */}
+            <div
+              onClick={() => {
+                soundEffects.playSelect();
+                setPickerTarget('opponent');
+              }}
+              className={`group flex items-center gap-3 p-2 pr-3 rounded-lg border transition-colors cursor-pointer ${
+                enemyLaner
+                  ? 'bg-[#160D15] border-[#E84057]/60 hover:border-[#E84057]'
+                  : 'bg-[#050B14] border-dashed border-slate-700 hover:border-[#E84057]/70'
+              }`}
+              title={`Cliquer pour choisir ou modifier votre opposant direct en ${currentRole}`}
+            >
+              <div className="w-11 h-11 rounded-md overflow-hidden bg-slate-900 border border-slate-700 shrink-0 flex items-center justify-center">
+                {enemyLaner ? (
+                  <LoLImage
+                    src={enemyLaner.iconUrl}
+                    alt={enemyLaner.name}
+                    fallbackIcon="champion"
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <Swords className="w-5 h-5 text-slate-500" />
+                )}
+              </div>
+              <div className="min-w-0">
+                <div className="text-[10px] font-mono uppercase tracking-wider text-rose-400">
+                  Opposant {currentRole}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-xs sm:text-sm font-bold text-[#F0E6D2] truncate">
+                    {enemyLaner ? enemyLaner.name : 'Choisir opposant...'}
+                  </span>
+                  <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                </div>
+                {enemyLaner && (
+                  <div className="text-[10px] font-mono text-slate-400 tabular-nums">
+                    {enemyLaner.damageProfile || 'AD'} ·{' '}
+                    {enemyLaner.attackType === 'RANGED' ? 'Distance' : 'Mêlée'}
+                  </div>
+                )}
+              </div>
+
+              {enemyLaner && (
+                <button
+                  type="button"
+                  onClick={e => {
+                    e.stopPropagation();
+                    soundEffects.playSelect();
+                    onSelectEnemyLaner(null);
+                  }}
+                  className="p-1 text-slate-500 hover:text-rose-400 transition-colors cursor-pointer"
+                  title="Retirer l'opposant direct"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
               )}
             </div>
-          </div>
-        </div>
 
-        {/* Sélecteur de Lane + Actions */}
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-1 p-1 rounded-lg bg-[#050B14] border border-slate-800">
-            {ROLES.map(({ key, label }) => {
-              const isSelected = currentRole === key;
-              return (
-                <button
-                  key={key}
-                  onClick={() => {
-                    soundEffects.playSelect();
-                    onSelectRole(key);
-                  }}
-                  className={`px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    isSelected
-                      ? 'bg-[#C8AA6E] text-[#091428]'
-                      : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/70'
-                  }`}
-                >
-                  {label}
-                </button>
-              );
-            })}
+            {/* Bouton Popup Draft 5v5 & Bans */}
+            <button
+              type="button"
+              onClick={() => {
+                soundEffects.playSelect();
+                onOpenDraftSyncModal();
+              }}
+              className="flex items-center gap-2 px-3 py-2.5 text-xs font-semibold text-slate-200 bg-[#050B14] hover:bg-slate-800/80 border border-slate-700 hover:border-[#0AC8B9] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              title="Configurer les 10 champions et les bans (synchronisé avec Draft Coach)"
+            >
+              <Users className="w-4 h-4 text-[#0AC8B9]" />
+              <span className="tabular-nums">Draft 5v5 ({pickedCount}/10)</span>
+            </button>
           </div>
 
-          <div className="flex items-center gap-2">
+          {/* Sélecteur de Rôle + Actions */}
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex items-center gap-1 p-1 rounded-lg bg-[#050B14] border border-slate-800">
+              {ROLES.map(({ key, label }) => {
+                const isSelected = currentRole === key;
+                return (
+                  <button
+                    key={key}
+                    onClick={() => {
+                      soundEffects.playSelect();
+                      onSelectRole(key);
+                    }}
+                    className={`px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      isSelected
+                        ? 'bg-[#C8AA6E] text-[#091428]'
+                        : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/70'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+
             <button
               onClick={handleCopyBuild}
               className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-200 bg-[#050B14] hover:bg-slate-800 border border-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
@@ -222,12 +351,12 @@ Combo : ${currentBuild.coachNotes?.combo || currentBuild.geminiTips.combo}`;
             <button
               onClick={() => {
                 soundEffects.playSelect();
-                setActiveTab(4);
+                setActiveTab(resolvedBrokenIdx);
                 onGenerateBrokenAiBuild();
               }}
               disabled={isGeneratingAi}
               className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold text-[#091428] bg-[#0AC8B9] hover:brightness-110 rounded-lg transition-all disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
-              title="Déclencher manuellement Gemini pour générer le Build 5 Broken (abus de mécanique)"
+              title="Déclencher manuellement Gemini pour générer le Build 6 Broken IA"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isGeneratingAi ? 'animate-spin' : ''}`} />
               <span>{isGeneratingAi ? 'Analyse IA...' : 'Générer Build Broken IA'}</span>
@@ -243,7 +372,7 @@ Combo : ${currentBuild.coachNotes?.combo || currentBuild.geminiTips.combo}`;
             <Award className="w-5 h-5 text-[#C8AA6E] shrink-0 mt-0.5 sm:mt-0" />
             <div className="text-xs leading-relaxed">
               <span className="font-bold text-[#C8AA6E] mr-2">
-                Build recommandé pour cette game : {recommendedBuild.badgeLabel}
+                Recommandé pour cette partie : {recommendedBuild.badgeLabel}
               </span>
               <span className="text-slate-300">
                 {recommendedBuild.recommendationReason ||
@@ -252,7 +381,7 @@ Combo : ${currentBuild.coachNotes?.combo || currentBuild.geminiTips.combo}`;
             </div>
           </div>
 
-          {activeTab !== recommendedIndex && recommendedIndex >= 0 && (
+          {safeTab !== recommendedIndex && recommendedIndex >= 0 && (
             <button
               onClick={() => {
                 soundEffects.playSelect();
@@ -266,11 +395,18 @@ Combo : ${currentBuild.coachNotes?.combo || currentBuild.geminiTips.combo}`;
         </div>
       )}
 
-      {/* === 3. SÉLECTEUR DES 5 ARCHÉTYPES DE BUILD === */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
+      {/* === 3. SÉLECTEUR DES 6 BUILDS COHÉRENTS === */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
         {builds.map((b, idx) => {
-          const isActive = activeTab === idx;
+          const isActive = safeTab === idx;
           const isBroken = b.type === 'BROKEN_AI';
+          const groupLabel = b.isRecommendedForGame
+            ? 'Recommandé'
+            : b.viabilityGroup === 'VIABLE'
+            ? `Viable #${idx + 1}`
+            : b.viabilityGroup === 'AI'
+            ? 'IA Gemini'
+            : 'Archétype';
 
           return (
             <button
@@ -288,8 +424,12 @@ Combo : ${currentBuild.coachNotes?.combo || currentBuild.geminiTips.combo}`;
               }`}
             >
               <div className="flex items-center justify-between gap-2 mb-1">
-                <span className="text-[11px] font-mono text-slate-400 tabular-nums">
-                  {b.isRecommendedForGame ? 'Recommandé' : `Option ${idx + 1}`}
+                <span
+                  className={`text-[10px] font-mono tabular-nums ${
+                    b.isRecommendedForGame ? 'text-[#C8AA6E] font-bold' : 'text-slate-400'
+                  }`}
+                >
+                  {groupLabel}
                 </span>
                 {getTabIcon(b)}
               </div>
@@ -303,7 +443,7 @@ Combo : ${currentBuild.coachNotes?.combo || currentBuild.geminiTips.combo}`;
       </div>
 
       {/* Message d'information si l'IA serveur est indisponible lors d'un clic manuel */}
-      {activeTab === 4 && aiError && (
+      {safeTab === resolvedBrokenIdx && aiError && (
         <div className="px-3.5 py-2.5 rounded-lg bg-amber-950/30 border border-amber-600/40 text-xs text-amber-200 flex items-center gap-2">
           <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
           <span>{aiError}</span>
@@ -318,7 +458,7 @@ Combo : ${currentBuild.coachNotes?.combo || currentBuild.geminiTips.combo}`;
               {currentBuild.title}
             </h3>
             <span className="text-xs text-slate-400 font-mono">
-              · {currentBuild.isAiGenerated ? 'Généré par Gemini IA' : 'Calculé sur stats Riot'}
+              · {currentBuild.isAiGenerated ? 'Généré par Gemini IA' : 'Moteur Meraki + Riot'}
             </span>
           </div>
           {currentBuild.scoreBreakdown && (
@@ -347,19 +487,23 @@ Combo : ${currentBuild.coachNotes?.combo || currentBuild.geminiTips.combo}`;
         </div>
       </div>
 
-      {/* === 5. INVENTAIRE COMPLET : 1 BOTTE DÉDIÉE + 6 OBJETS COMPLETS === */}
+      {/* === 5. INVENTAIRE COMPLET : BOTTE + [ÉVOLUTION ATLAS] + 5 OU 6 OBJETS LÉGENDAIRES === */}
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h4 className="text-xs font-bold text-[#C8AA6E] uppercase tracking-wider font-mono flex items-center gap-2">
             <Layers className="w-4 h-4 text-[#C8AA6E]" />
-            <span>Équipement Final : 1 Botte Dédiée + 6 Objets Complets</span>
+            <span>
+              {isSupportBuild
+                ? 'Équipement Final Support : 1 Botte + Évolution Atlas + 5 Objets Légendaires'
+                : 'Équipement Final : 1 Botte Dédiée + 6 Objets Complets'}
+            </span>
           </h4>
           <div className="text-xs font-mono text-amber-400 tabular-nums">
-            Coût Total (6+1) : {totalGold.toLocaleString('fr-FR')} PO
+            Coût Total : {totalGold.toLocaleString('fr-FR')} PO
           </div>
         </div>
 
-        {/* 7 Slots : 1 Botte + 6 Objets */}
+        {/* Grille 7 slots */}
         <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5 p-3 bg-[#050B14] border border-slate-800 rounded-xl">
           {currentBuild.boots && (
             <ItemSlotCard
@@ -370,7 +514,16 @@ Combo : ${currentBuild.coachNotes?.combo || currentBuild.geminiTips.combo}`;
               onInspect={setInspectedItem}
             />
           )}
-          {sixItems.map((item, idx) => (
+          {currentBuild.supportQuestItem && (
+            <ItemSlotCard
+              item={currentBuild.supportQuestItem}
+              slotTag="Quête Support"
+              isQuest
+              isInspected={inspectedItem?.id === currentBuild.supportQuestItem.id}
+              onInspect={setInspectedItem}
+            />
+          )}
+          {legendaries.map((item, idx) => (
             <ItemSlotCard
               key={`full-${idx}-${item.id}`}
               item={item}
@@ -419,14 +572,15 @@ Combo : ${currentBuild.coachNotes?.combo || currentBuild.geminiTips.combo}`;
 
       {/* === 6. ORDRE DE PRIORITÉ D'ACHAT & OBJETS SPÉCIFIQUES À CETTE GAME === */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        {/* Ordre de Priorité d'Achat (7 étapes numérotées) */}
         <div className="lg:col-span-7 bg-[#050B14] border border-slate-800 rounded-xl p-4 space-y-3">
           <div className="flex items-center justify-between">
             <h4 className="text-xs font-bold text-[#C8AA6E] uppercase tracking-wider font-mono flex items-center gap-2">
               <TrendingUp className="w-4 h-4 text-[#C8AA6E]" />
               <span>Ordre de Priorité d'Achat</span>
             </h4>
-            <span className="text-[11px] font-mono text-slate-400">Starter → Botte → #1 à #6</span>
+            <span className="text-[11px] font-mono text-slate-400">
+              {isSupportBuild ? 'Atlas → Botte → Évolution → #1 à #5' : 'Starter → Botte → #1 à #6'}
+            </span>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -449,7 +603,7 @@ Combo : ${currentBuild.coachNotes?.combo || currentBuild.geminiTips.combo}`;
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-[#F0E6D2] truncate">{step.item.name}</span>
                     <span className="text-[11px] font-mono text-amber-400 tabular-nums shrink-0">
-                      {step.goldTarget} PO
+                      {step.goldTarget > 0 ? `${step.goldTarget} PO` : 'Quête'}
                     </span>
                   </div>
                   <div className="text-[10px] text-slate-400 truncate">
@@ -461,7 +615,6 @@ Combo : ${currentBuild.coachNotes?.combo || currentBuild.geminiTips.combo}`;
           </div>
         </div>
 
-        {/* Catégorie d'Objet Spécifique à la Game en Cours */}
         <div className="lg:col-span-5 bg-[#050B14] border border-slate-800 rounded-xl p-4 space-y-3">
           <div className="flex items-center justify-between">
             <h4 className="text-xs font-bold text-[#0AC8B9] uppercase tracking-wider font-mono flex items-center gap-2">
@@ -512,9 +665,8 @@ Combo : ${currentBuild.coachNotes?.combo || currentBuild.geminiTips.combo}`;
         </div>
       </div>
 
-      {/* === 7. ORDRE DES SORTS ULTRA-LISIBLE (MATRICE 4×18) + RUNES === */}
+      {/* === 7. ORDRE DES SORTS (MATRICE 4×18) + RUNES === */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
-        {/* Matrice Sorts 4 x 18 */}
         <div className="xl:col-span-7 bg-[#050B14] border border-slate-800 rounded-xl p-4 space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <h4 className="text-xs font-bold text-[#C8AA6E] uppercase tracking-wider font-mono">
@@ -539,10 +691,8 @@ Combo : ${currentBuild.coachNotes?.combo || currentBuild.geminiTips.combo}`;
             </div>
           </div>
 
-          {/* Tableau Matriciel 4 lignes (Q, W, E, R) x 18 niveaux */}
           <div className="overflow-x-auto">
             <div className="min-w-[540px] space-y-1.5">
-              {/* En-tête Niveaux 1..18 */}
               <div className="grid grid-cols-[120px_repeat(18,minmax(0,1fr))] gap-1 items-center text-[10px] font-mono text-slate-500 tabular-nums">
                 <span className="pl-1">Compétence</span>
                 {Array.from({ length: 18 }, (_, i) => i + 1).map(lvl => (
@@ -606,7 +756,6 @@ Combo : ${currentBuild.coachNotes?.combo || currentBuild.geminiTips.combo}`;
             </div>
           </div>
 
-          {/* Rappel rapide CD & Coût des sorts */}
           <div className="pt-2 border-t border-slate-800 grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
             {champion.spells
               .filter(s => s.key !== 'P')
@@ -623,14 +772,12 @@ Combo : ${currentBuild.coachNotes?.combo || currentBuild.geminiTips.combo}`;
           </div>
         </div>
 
-        {/* Runes Compactes */}
         <div className="xl:col-span-5 bg-[#050B14] border border-slate-800 rounded-xl p-4 space-y-3">
           <h4 className="text-xs font-bold text-[#C8AA6E] uppercase tracking-wider font-mono">
             Page de Runes Complète
           </h4>
 
           <div className="grid grid-cols-2 gap-3">
-            {/* Branche Principale */}
             <div className="p-3 rounded-lg bg-[#091428] border border-slate-800 space-y-2">
               <div className="flex items-center gap-2">
                 <LoLImage
@@ -671,7 +818,6 @@ Combo : ${currentBuild.coachNotes?.combo || currentBuild.geminiTips.combo}`;
               </div>
             </div>
 
-            {/* Branche Secondaire + Éclats */}
             <div className="p-3 rounded-lg bg-[#091428] border border-slate-800 flex flex-col justify-between gap-2">
               <div className="space-y-2">
                 <div className="flex items-center gap-2">
@@ -720,7 +866,7 @@ Combo : ${currentBuild.coachNotes?.combo || currentBuild.geminiTips.combo}`;
         <div className="flex items-center justify-between flex-wrap gap-2">
           <h4 className="text-xs font-bold text-[#0AC8B9] uppercase tracking-wider font-mono flex items-center gap-2">
             <Sparkles className="w-4 h-4 text-[#0AC8B9]" />
-            <span>Plan de Jeu & Conseils Coach pour cette Game</span>
+            <span>Plan de Jeu &amp; Conseils Coach pour cette Game</span>
           </h4>
           <span className="text-[11px] font-mono text-slate-400">
             Lecture rapide second écran · {champion.name} ({currentRole})
@@ -748,7 +894,7 @@ Combo : ${currentBuild.coachNotes?.combo || currentBuild.geminiTips.combo}`;
 
           <div className="p-3 rounded-lg bg-[#091428] border border-slate-800 space-y-1">
             <div className="text-[11px] font-mono font-bold text-amber-300 uppercase">
-              03 · Combo & Exécution
+              03 · Combo &amp; Exécution
             </div>
             <p className="text-slate-200 text-xs leading-relaxed">
               {currentBuild.coachNotes?.combo || currentBuild.geminiTips.combo}
@@ -757,7 +903,7 @@ Combo : ${currentBuild.coachNotes?.combo || currentBuild.geminiTips.combo}`;
 
           <div className="p-3 rounded-lg bg-[#091428] border border-slate-800 space-y-1">
             <div className="text-[11px] font-mono font-bold text-rose-400 uppercase">
-              04 · Teamfight & Piège à Éviter
+              04 · Teamfight &amp; Piège à Éviter
             </div>
             <p className="text-slate-200 text-xs leading-relaxed">
               {currentBuild.coachNotes?.teamfightPlan}{' '}
@@ -768,6 +914,36 @@ Combo : ${currentBuild.coachNotes?.combo || currentBuild.geminiTips.combo}`;
           </div>
         </div>
       </div>
+
+      {/* Modal Directe de Sélection Champion / Opposant sur l'onglet 1 */}
+      <ChampionSelectModal
+        isOpen={pickerTarget !== null}
+        title={
+          pickerTarget === 'opponent'
+            ? `Sélectionner votre opposant direct (${currentRole})`
+            : `Sélectionner votre champion (${currentRole})`
+        }
+        subtitle={
+          pickerTarget === 'opponent'
+            ? 'Le moteur recalcule instantanément les 6 builds, starters et contre-objets pour ce duel.'
+            : 'Synchronisé automatiquement avec votre slot joueur dans Draft Coach.'
+        }
+        champions={allChampions}
+        selectedChampionId={pickerTarget === 'opponent' ? enemyLaner?.id : champion.id}
+        defaultRoleFilter={currentRole}
+        unavailableIds={unavailableIds}
+        onSelectChampion={selected => {
+          if (pickerTarget === 'opponent') {
+            onSelectEnemyLaner(selected);
+          } else {
+            onSelectPlayerChampion(selected);
+          }
+        }}
+        onClearChampion={
+          pickerTarget === 'opponent' && enemyLaner ? () => onSelectEnemyLaner(null) : undefined
+        }
+        onClose={() => setPickerTarget(null)}
+      />
     </div>
   );
 };
@@ -777,6 +953,7 @@ interface ItemSlotCardProps {
   slotTag: string;
   isCore?: boolean;
   isBoots?: boolean;
+  isQuest?: boolean;
   isInspected?: boolean;
   onInspect: (item: LoLItem) => void;
 }
@@ -786,6 +963,7 @@ const ItemSlotCard: React.FC<ItemSlotCardProps> = ({
   slotTag,
   isCore,
   isBoots,
+  isQuest,
   isInspected,
   onInspect,
 }) => {
@@ -795,6 +973,8 @@ const ItemSlotCard: React.FC<ItemSlotCardProps> = ({
       className={`group flex flex-col items-center p-2.5 rounded-lg border transition-colors text-center w-full cursor-pointer ${
         isInspected
           ? 'bg-[#13294B] border-[#0AC8B9]'
+          : isQuest
+          ? 'bg-[#15221B] border-emerald-500/60 hover:border-emerald-400'
           : isBoots
           ? 'bg-[#0C1D2E] border-[#0AC8B9]/60 hover:border-[#0AC8B9]'
           : isCore
@@ -817,7 +997,7 @@ const ItemSlotCard: React.FC<ItemSlotCardProps> = ({
       </span>
       <span className="text-xs font-bold text-[#F0E6D2] truncate w-full mt-0.5">{item.name}</span>
       <div className="flex items-center justify-center gap-1.5 text-[10px] font-mono tabular-nums mt-0.5">
-        <span className="text-amber-400">{item.gold} PO</span>
+        <span className="text-amber-400">{isQuest ? 'Quête' : `${item.gold} PO`}</span>
         {item.goldEfficiency && (
           <span className="text-slate-400">· {item.goldEfficiency}%</span>
         )}

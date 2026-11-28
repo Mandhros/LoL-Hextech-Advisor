@@ -17,6 +17,7 @@ export interface ChampionSpell {
   cost?: string;
   range?: string;
   ratios?: string;
+  damageType?: string;
 }
 
 export interface ChampionStats {
@@ -30,12 +31,36 @@ export interface ChampionStats {
   attackdamageperlevel: number;
   attackspeed: number;
   movespeed: number;
+  attackrange?: number;
 }
 
 export interface ChampionTacticalInfo {
   style: number;
   difficulty: number;
   damageType: 'kPhysical' | 'kMagic' | 'kMixed' | string;
+}
+
+export interface ChampionRoleStats {
+  playRate: number;   // % e.g. 8.4
+  winRate?: number;   // % e.g. 50.8
+  banRate?: number;   // % e.g. 12.1
+}
+
+export interface ChampionScalingProfile {
+  adRatioScore: number;
+  apRatioScore: number;
+  hpRatioScore: number;
+  armorRatioScore: number;
+  mrRatioScore: number;
+  asSynergyScore: number;
+  critSynergyScore: number;
+  onHitSynergyScore: number;
+  hspSynergyScore: number;
+  lethalitySynergyScore: number;
+  spellbladeSynergyScore: number;
+  isManaless: boolean;
+  isMelee: boolean;
+  source: 'MERAKI+CDRAGON' | 'CDRAGON+DDRAGON' | 'HEURISTIC';
 }
 
 export interface LoLChampion {
@@ -53,6 +78,10 @@ export interface LoLChampion {
   damageProfile?: 'AD' | 'AP' | 'HYBRID';
   tacticalInfo?: ChampionTacticalInfo;
   skillPriorityDefault?: ('Q' | 'W' | 'E')[];
+  resourceType?: string;
+  attackType?: 'MELEE' | 'RANGED';
+  globalRoleStats?: Partial<Record<LoLRole, ChampionRoleStats>>;
+  scalingProfile?: ChampionScalingProfile;
 }
 
 export interface ItemStatVector {
@@ -84,6 +113,20 @@ export type ItemThreatTag =
   | 'ANTI_CRIT'
   | 'ANTI_POKE';
 
+export type UniqueItemGroup =
+  | 'NONE'
+  | 'LIFELINE'
+  | 'LAST_WHISPER'
+  | 'BLIGHT_PEN'
+  | 'SPELLBLADE'
+  | 'HYDRA'
+  | 'TEAR'
+  | 'IMMOLATE'
+  | 'QUICKSILVER'
+  | 'SUPPORT_QUEST'
+  | 'JUNGLE_PET'
+  | 'BOOTS';
+
 export interface LoLItem {
   id: string;
   name: string;
@@ -98,8 +141,14 @@ export interface LoLItem {
   goldEfficiency?: number;
   threatTags?: ItemThreatTag[];
   cdragonCategories?: string[];
+  uniqueGroup?: UniqueItemGroup;
+  synergyTags?: string[];
   isBoots?: boolean;
   isStarter?: boolean;
+  isSupportQuestEvolution?: boolean;
+  isJunglePet?: boolean;
+  meleeOnly?: boolean;
+  rangedOnly?: boolean;
   depth?: number;
 }
 
@@ -131,7 +180,8 @@ export interface RuneSelection {
 }
 
 export type BuildType =
-  | 'META'
+  | 'VIABLE_1'
+  | 'VIABLE_2'
   | 'CARRY'
   | 'BRUISER'
   | 'TANK'
@@ -168,6 +218,7 @@ export interface LoLBuild {
   id: string;
   type: BuildType;
   carryVariant?: 'ADC' | 'APC';
+  viabilityGroup?: 'VIABLE' | 'ARCHETYPE' | 'AI';
   badgeLabel: string;
   title: string;
   tagline: string;
@@ -175,10 +226,11 @@ export interface LoLBuild {
   winCondition: string;
   powerSpikes: string[];
   starterItems: LoLItem[];
+  supportQuestItem?: LoLItem;  // Évolution obligatoire d'Atlas des mondes pour SUPPORT
   boots: LoLItem;              // 1 Botte dédiée
   coreItems: LoLItem[];        // 3 premiers objets majeurs
-  lateItems: LoLItem[];        // 3 derniers objets majeurs (= 6 objets complets au total)
-  fullItems: LoLItem[];        // 6 objets complets ordonnés (core + late)
+  lateItems: LoLItem[];        // 2 ou 3 derniers objets majeurs
+  fullItems: LoLItem[];        // 5 objets (Support avec quête) ou 6 objets (autres rôles)
   situationalItems: LoLItem[]; // Options alternatives
   buyPriority: BuyPriorityStep[];
   gameSpecificItems: GameSpecificItemRecommendation[];
@@ -308,63 +360,4 @@ export interface MatchupDpmComparison {
   tacticalKey: string;
   dangerWindow: string;
   winCondition: string;
-}
-
-// === IN-GAME COMPANION & SECOND SCREEN STATE ===
-export type SummonerSpellKey =
-  | 'FLASH'
-  | 'TELEPORT'
-  | 'IGNITE'
-  | 'CLEANSE'
-  | 'GHOST'
-  | 'EXHAUST'
-  | 'HEAL'
-  | 'BARRIER'
-  | 'SMITE';
-
-export interface SummonerSpellData {
-  key: SummonerSpellKey;
-  name: string;
-  baseCooldown: number;
-  iconUrl: string;
-}
-
-export interface SummonerSpellTimer {
-  id: string;
-  spellKey: SummonerSpellKey;
-  role: LoLRole;
-  enemyChampionId: string;
-  baseCooldown: number;
-  hasLucidityBoots: boolean;
-  hasCosmicInsight: boolean;
-  currentCooldown: number;
-  endsAtGameSec: number | null;
-  remainingSec: number;
-  isActive: boolean;
-}
-
-export type NeutralObjectiveKey = 'VOIDGRUBS' | 'HERALD' | 'DRAGON' | 'BARON' | 'ELDER';
-
-export interface ObjectiveTimer {
-  key: NeutralObjectiveKey;
-  name: string;
-  spawnTimeSec: number;
-  respawnTimeSec: number;
-  despawnTimeSec?: number;
-  nextSpawnSec: number;
-  isAlive: boolean;
-  iconUrl: string;
-  tacticalNote: string;
-}
-
-export interface InGameMatchState {
-  gameTimeSec: number;
-  isRunning: boolean;
-  gameMode: 'MANUAL' | 'LIVE_API_SYNC';
-  summonerTimers: Record<string, SummonerSpellTimer>;
-  objectives: Record<NeutralObjectiveKey, ObjectiveTimer>;
-  playerRole: LoLRole;
-  playerChampion: LoLChampion | null;
-  enemyChampion: LoLChampion | null;
-  adaptiveItemNotes: string[];
 }

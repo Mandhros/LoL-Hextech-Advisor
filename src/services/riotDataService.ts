@@ -10,6 +10,9 @@ import {
   RuneTreeKey,
   ItemStatVector,
   ItemThreatTag,
+  UniqueItemGroup,
+  ChampionRoleStats,
+  ChampionScalingProfile,
 } from '../types/lol';
 import { STARTER_CHAMPIONS } from '../data/starterChampions';
 import { STARTER_ITEMS } from '../data/starterItems';
@@ -18,6 +21,51 @@ import { RUNE_TREES_META } from '../data/starterRunes';
 const CACHE_KEY_VERSION = 'lol_advisor_ddragon_version';
 const DEFAULT_PATCH = '14.23.1';
 const CDRAGON_BASE = 'https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/default/v1';
+
+const SUPPORT_QUEST_EVOLUTION_IDS = new Set(['3869', '3870', '3871', '3876', '3877']);
+const SUPPORT_ALL_QUEST_IDS = new Set(['3865', '3866', '3867', '3869', '3870', '3871', '3876', '3877']);
+const JUNGLE_PET_IDS = new Set(['1101', '1102', '1103']);
+
+const UNIQUE_GROUP_BY_ID: Record<string, UniqueItemGroup> = {
+  // Lifeline
+  '3053': 'LIFELINE', // Sterak
+  '3156': 'LIFELINE', // Maw
+  '6673': 'LIFELINE', // Immortal Shieldbow
+  '3040': 'LIFELINE', // Seraph's Embrace
+  // Last Whisper / Armor Pen
+  '3036': 'LAST_WHISPER', // Dominik
+  '3033': 'LAST_WHISPER', // Mortal Reminder
+  '6694': 'LAST_WHISPER', // Serylda
+  '3071': 'LAST_WHISPER', // Black Cleaver
+  '3302': 'LAST_WHISPER', // Terminus
+  // Blight / Magic % Pen
+  '3135': 'BLIGHT_PEN', // Void Staff
+  '3137': 'BLIGHT_PEN', // Cryptbloom
+  '8010': 'BLIGHT_PEN', // Bloodletter's Curse
+  // Spellblade
+  '3078': 'SPELLBLADE', // Trinity Force
+  '3100': 'SPELLBLADE', // Lich Bane
+  '6662': 'SPELLBLADE', // Iceborn Gauntlet
+  '3869': 'SPELLBLADE', // Bloodsong
+  // Hydra
+  '3074': 'HYDRA', // Ravenous
+  '3748': 'HYDRA', // Titanic
+  '6698': 'HYDRA', // Profane
+  '6631': 'HYDRA', // Stridebreaker
+  // Tear
+  '3042': 'TEAR', // Muramana
+  '3121': 'TEAR', // Fimbulwinter
+  '3003': 'TEAR', // Archangel's
+  // Immolate
+  '3068': 'IMMOLATE', // Sunfire
+  '6664': 'IMMOLATE', // Hollow Radiance / Rookern check handled carefully below
+  '2504': 'IMMOLATE',
+  // Quicksilver
+  '3139': 'QUICKSILVER',
+  '6035': 'QUICKSILVER',
+};
+
+const RANGED_ONLY_ITEMS = new Set(['3085']); // Runaan's Hurricane
 
 /**
  * Constantes officielles de valeur en or par point de statistique (référentiel Riot / Wiki LoL)
@@ -91,23 +139,34 @@ class RiotDataService {
   private champions: LoLChampion[] = STARTER_CHAMPIONS;
   private items: Record<string, LoLItem> = {};
   private cdragonItemsMap: Record<string, any> = {};
+  private merakiChampionsMap: Record<string, any> = {};
+  private merakiItemsMap: Record<string, any> = {};
+  private globalRatesByChampKey: Record<string, Partial<Record<LoLRole, ChampionRoleStats>>> = {};
   private isLoaded: boolean = false;
   private cdragonConnected: boolean = false;
   private ddragonConnected: boolean = false;
+  private merakiConnected: boolean = false;
+  private globalRatesConnected: boolean = false;
 
   constructor() {
-    // Pré-enrichir le catalogue de secours local avec les vecteurs de stats et Gold Efficiency
     const enriched: Record<string, LoLItem> = {};
     for (const item of Object.values(STARTER_ITEMS)) {
       enriched[item.id] = this.enrichItemStats(item);
     }
     this.items = enriched;
 
-    // Pré-calculer damageProfile des champions starter
-    this.champions = STARTER_CHAMPIONS.map(c => ({
-      ...c,
-      damageProfile: this.inferChampionDamageProfile(c),
-    }));
+    this.champions = STARTER_CHAMPIONS.map(c => {
+      const dmg = this.inferChampionDamageProfile(c);
+      const meleeMages = new Set(['Sylas', 'Lillia', 'Gragas', 'Mordekaiser', 'Katarina', 'Akali', 'Fizz', 'Ekko', 'Diana', 'Gwen', 'Rumble', 'Amumu', 'Galio', 'Nunu', 'Zac', 'Singed', 'Kassadin']);
+      const inferredRanged =
+        c.attackType ||
+        ((c.stats?.attackrange ?? 0) >= 350 || c.tags.includes('Marksman') || (c.tags.includes('Mage') && !meleeMages.has(c.id))
+          ? 'RANGED'
+          : 'MELEE');
+      const updated = { ...c, damageProfile: dmg, attackType: inferredRanged };
+      updated.scalingProfile = this.buildChampionScalingProfile(updated);
+      return updated;
+    });
   }
 
   async init(forceRefresh: boolean = false): Promise<void> {
@@ -129,13 +188,18 @@ class RiotDataService {
         if (cachedVersion) this.currentVersion = cachedVersion;
       }
 
-      // Synchronisation parallèle Riot Data Dragon + CommunityDragon
+      // Synchronisation parallèle Riot Data Dragon + CommunityDragon + Meraki Analytics + Global Role Rates
       await Promise.allSettled([
         this.syncCDragonItems(forceRefresh),
-        this.syncChampionsFromDDragon(forceRefresh),
+        this.syncMerakiData(forceRefresh),
+        this.syncGlobalChampionRates(forceRefresh),
         this.syncRunesFromDDragon(forceRefresh),
       ]);
-      await this.syncItemsFromDDragon(forceRefresh);
+
+      await Promise.allSettled([
+        this.syncChampionsFromDDragon(forceRefresh),
+        this.syncItemsFromDDragon(forceRefresh),
+      ]);
     } catch (e) {
       console.warn('RiotDataService: Utilisation du catalogue local de secours.', e);
     } finally {
@@ -147,6 +211,8 @@ class RiotDataService {
     patch: string;
     ddragonConnected: boolean;
     cdragonConnected: boolean;
+    merakiConnected: boolean;
+    globalRatesConnected: boolean;
     championCount: number;
     itemCount: number;
   } {
@@ -154,6 +220,8 @@ class RiotDataService {
       patch: this.currentVersion,
       ddragonConnected: this.ddragonConnected,
       cdragonConnected: this.cdragonConnected,
+      merakiConnected: this.merakiConnected,
+      globalRatesConnected: this.globalRatesConnected,
       championCount: this.champions.length,
       itemCount: Object.keys(this.items).length,
     };
@@ -168,21 +236,21 @@ class RiotDataService {
     Gnar: ['TOP'], Gwen: ['TOP', 'JUNGLE'], Illaoi: ['TOP'], Irelia: ['TOP', 'MID'],
     Jax: ['TOP', 'JUNGLE'], Jayce: ['TOP', 'MID'], Kayle: ['TOP', 'MID'], Kennen: ['TOP'],
     Kled: ['TOP', 'MID'], Ksante: ['TOP'], Malphite: ['TOP', 'SUPPORT'], Mordekaiser: ['TOP', 'JUNGLE'],
-    Nasus: ['TOP'], Olaf: ['TOP', 'JUNGLE'], Ornn: ['TOP'], Pantheon: ['TOP', 'MID', 'SUPPORT'],
+    Nasus: ['TOP'], Olaf: ['TOP', 'JUNGLE'], Ornn: ['TOP'], Pantheon: ['TOP', 'MID', 'SUPPORT', 'JUNGLE'],
     Poppy: ['TOP', 'JUNGLE', 'SUPPORT'], Quinn: ['TOP'], Renekton: ['TOP'], Riven: ['TOP'],
     Rumble: ['TOP', 'MID', 'JUNGLE'], Sett: ['TOP', 'SUPPORT'], Shen: ['TOP', 'SUPPORT'],
-    Sion: ['TOP'], TahmKench: ['TOP', 'SUPPORT'], Teemo: ['TOP'], Trundle: ['TOP', 'JUNGLE'],
+    Sion: ['TOP'], TahmKench: ['TOP', 'SUPPORT'], Teemo: ['TOP', 'SUPPORT'], Trundle: ['TOP', 'JUNGLE'],
     Tryndamere: ['TOP', 'MID'], Urgot: ['TOP'], Volibear: ['TOP', 'JUNGLE'], Warwick: ['TOP', 'JUNGLE'],
     Yorick: ['TOP'], Ambessa: ['TOP', 'JUNGLE'], Aurora: ['TOP', 'MID'],
     Amumu: ['JUNGLE', 'SUPPORT'], Belveth: ['JUNGLE'], Briar: ['JUNGLE'], Diana: ['JUNGLE', 'MID'],
-    Ekko: ['JUNGLE', 'MID'], Elise: ['JUNGLE'], Evelynn: ['JUNGLE'], Fiddlesticks: ['JUNGLE'],
+    Ekko: ['JUNGLE', 'MID'], Elise: ['JUNGLE', 'SUPPORT'], Evelynn: ['JUNGLE'], Fiddlesticks: ['JUNGLE', 'SUPPORT'],
     Gragas: ['JUNGLE', 'TOP', 'MID'], Graves: ['JUNGLE'], Hecarim: ['JUNGLE'], Ivern: ['JUNGLE'],
     JarvanIV: ['JUNGLE'], Karthus: ['JUNGLE', 'BOTTOM'], Kayn: ['JUNGLE'], KhaZix: ['JUNGLE'],
-    Kindred: ['JUNGLE'], LeeSin: ['JUNGLE'], Lillia: ['JUNGLE'], MasterYi: ['JUNGLE'],
+    Kindred: ['JUNGLE'], LeeSin: ['JUNGLE'], Lillia: ['JUNGLE', 'TOP'], MasterYi: ['JUNGLE'],
     Nidalee: ['JUNGLE'], Nocturne: ['JUNGLE'], Nunu: ['JUNGLE'], Rammus: ['JUNGLE'],
-    RekSai: ['JUNGLE'], Rengar: ['JUNGLE', 'TOP'], Sejuani: ['JUNGLE', 'TOP'], Shaco: ['JUNGLE', 'SUPPORT'],
+    RekSai: ['JUNGLE', 'TOP'], Rengar: ['JUNGLE', 'TOP'], Sejuani: ['JUNGLE', 'TOP'], Shaco: ['JUNGLE', 'SUPPORT'],
     Shyvana: ['JUNGLE'], Skarner: ['JUNGLE', 'TOP'], Taliyah: ['JUNGLE', 'MID'], Udyr: ['JUNGLE', 'TOP'],
-    Vi: ['JUNGLE'], Viego: ['JUNGLE'], MonkeyKing: ['JUNGLE', 'TOP'], XinZhao: ['JUNGLE'], Zac: ['JUNGLE', 'TOP'],
+    Vi: ['JUNGLE'], Viego: ['JUNGLE'], MonkeyKing: ['JUNGLE', 'TOP'], XinZhao: ['JUNGLE'], Zac: ['JUNGLE', 'TOP', 'SUPPORT'],
     Ahri: ['MID'], Akali: ['MID', 'TOP'], Akshan: ['MID', 'TOP'], Anivia: ['MID'],
     Annie: ['MID', 'SUPPORT'], AurelionSol: ['MID'], Azir: ['MID'], Cassiopeia: ['MID', 'TOP'],
     Corki: ['MID', 'BOTTOM'], Fizz: ['MID'], Galio: ['MID', 'SUPPORT'], Hwei: ['MID', 'SUPPORT'],
@@ -209,6 +277,44 @@ class RiotDataService {
   };
 
   /**
+   * Charge Meraki Analytics champions & items via le proxy serveur sans clé (ou cache)
+   */
+  private async syncMerakiData(forceRefresh: boolean): Promise<void> {
+    const suffix = forceRefresh ? '?refresh=1' : '';
+    const [champRes, itemRes] = await Promise.allSettled([
+      fetch(`/api/lol-data/meraki-champions${suffix}`).then(r => (r.ok ? r.json() : null)),
+      fetch(`/api/lol-data/meraki-items${suffix}`).then(r => (r.ok ? r.json() : null)),
+    ]);
+
+    if (champRes.status === 'fulfilled' && champRes.value?.champions && Object.keys(champRes.value.champions).length > 0) {
+      this.merakiChampionsMap = champRes.value.champions;
+      this.merakiConnected = true;
+    }
+    if (itemRes.status === 'fulfilled' && itemRes.value?.items && Object.keys(itemRes.value.items).length > 0) {
+      this.merakiItemsMap = itemRes.value.items;
+      this.merakiConnected = true;
+    }
+  }
+
+  /**
+   * Charge les taux globaux de jeu/victoire par rôle (Meraki championrates + CDragon stats)
+   */
+  private async syncGlobalChampionRates(forceRefresh: boolean): Promise<void> {
+    try {
+      const suffix = forceRefresh ? '?refresh=1' : '';
+      const res = await fetch(`/api/lol-data/champion-rates${suffix}`);
+      if (!res.ok) return;
+      const json = await res.json();
+      if (json?.data && Object.keys(json.data).length > 0) {
+        this.globalRatesByChampKey = json.data;
+        this.globalRatesConnected = true;
+      }
+    } catch {
+      // Fallback silencieux sur META_ROLE_MAPPING
+    }
+  }
+
+  /**
    * Charge les métadonnées CommunityDragon pour les objets (catégories & flags Riot officiels)
    */
   private async syncCDragonItems(forceRefresh: boolean): Promise<void> {
@@ -231,7 +337,7 @@ class RiotDataService {
   }
 
   /**
-   * Synchronisation des champions officiels depuis Data Dragon
+   * Synchronisation des champions officiels depuis Data Dragon + enrichissement Meraki & Rates
    */
   private async syncChampionsFromDDragon(forceRefresh: boolean): Promise<void> {
     try {
@@ -249,7 +355,24 @@ class RiotDataService {
 
       for (const [id, raw] of Object.entries(remoteChampsMap)) {
         const starter = starterById.get(id);
-        const roles = RiotDataService.META_ROLE_MAPPING[id] || starter?.roles || this.inferRolesFromTags(raw.tags || []);
+        const meraki = this.merakiChampionsMap[id] || this.merakiChampionsMap[raw.name] || null;
+        const rateEntry = this.globalRatesByChampKey[String(raw.key)] || this.globalRatesByChampKey[id] || undefined;
+
+        let roles = RiotDataService.META_ROLE_MAPPING[id] || starter?.roles || this.inferRolesFromTags(raw.tags || []);
+        if (rateEntry) {
+          const validGlobalRoles = (Object.entries(rateEntry) as [LoLRole, ChampionRoleStats][])
+            .filter(([, st]) => (st?.playRate || 0) >= 0.8)
+            .sort((a, b) => (b[1]?.playRate || 0) - (a[1]?.playRate || 0))
+            .map(([r]) => r);
+          if (validGlobalRoles.length > 0) {
+            roles = Array.from(new Set([...validGlobalRoles, ...roles])).slice(0, 4);
+          }
+        }
+
+        const attackrange = raw.stats?.attackrange ?? meraki?.attackRange ?? 175;
+        const attackType: 'MELEE' | 'RANGED' =
+          meraki?.attackType || (attackrange >= 350 ? 'RANGED' : 'MELEE');
+
         const champ: LoLChampion = {
           id: raw.id,
           key: raw.key,
@@ -271,7 +394,11 @@ class RiotDataService {
             attackdamageperlevel: raw.stats.attackdamageperlevel,
             attackspeed: raw.stats.attackspeed,
             movespeed: raw.stats.movespeed,
+            attackrange,
           },
+          resourceType: meraki?.resource || (raw.partype || (raw.stats.mp === 0 ? 'Sans mana' : 'Mana')),
+          attackType,
+          globalRoleStats: rateEntry,
           spells: starter?.spells || [
             {
               id: `${id}P`,
@@ -312,7 +439,10 @@ class RiotDataService {
             },
           ],
         };
-        champ.damageProfile = this.inferChampionDamageProfile(champ);
+
+        champ.damageProfile = this.inferChampionDamageProfile(champ, meraki);
+        champ.scalingProfile = this.buildChampionScalingProfile(champ, meraki);
+        champ.skillPriorityDefault = this.inferSkillPriority(champ);
         mergedList.push(champ);
       }
 
@@ -325,7 +455,7 @@ class RiotDataService {
   }
 
   /**
-   * Hydrate à la demande les sorts officiels (Data Dragon) ET le profil tactique CommunityDragon
+   * Hydrate à la demande les sorts officiels (Data Dragon) ET le profil tactique CommunityDragon + Meraki
    */
   async fetchChampionDetailedSpells(championId: string): Promise<LoLChampion | undefined> {
     const champ = this.getChampionById(championId);
@@ -351,6 +481,7 @@ class RiotDataService {
 
       const ddData = ddRes.status === 'fulfilled' ? ddRes.value : null;
       const cdData = cdRes.status === 'fulfilled' ? cdRes.value : null;
+      const meraki = this.merakiChampionsMap[champ.id] || this.merakiChampionsMap[champ.name] || null;
 
       if (cdData) {
         this.cdragonConnected = true;
@@ -405,7 +536,8 @@ class RiotDataService {
         champ.spells = realSpells;
       }
 
-      champ.damageProfile = this.inferChampionDamageProfile(champ);
+      champ.damageProfile = this.inferChampionDamageProfile(champ, meraki);
+      champ.scalingProfile = this.buildChampionScalingProfile(champ, meraki);
       champ.skillPriorityDefault = this.inferSkillPriority(champ);
       return champ;
     } catch (e) {
@@ -415,7 +547,7 @@ class RiotDataService {
   }
 
   /**
-   * Synchronisation complète des objets officiels (Data Dragon item.json + CommunityDragon items.json)
+   * Synchronisation complète des objets officiels (Data Dragon + CommunityDragon + Meraki Analytics)
    */
   private async syncItemsFromDDragon(forceRefresh: boolean): Promise<void> {
     try {
@@ -431,31 +563,43 @@ class RiotDataService {
       const newItemsMap: Record<string, LoLItem> = { ...this.items };
 
       for (const [id, itemData] of Object.entries(remoteItems)) {
-        if (!itemData.gold?.purchasable || itemData.gold.total < 300) continue;
+        const isSupportEvo = SUPPORT_QUEST_EVOLUTION_IDS.has(id);
+        const isJunglePet = JUNGLE_PET_IDS.has(id);
+        const isWorldAtlas = id === '3865';
+
+        // Support evolutions ont parfois purchasable=false dans item.json car elles évoluent depuis Atlas des mondes!
+        if (!isSupportEvo && !isJunglePet && !isWorldAtlas) {
+          if (!itemData.gold?.purchasable || itemData.gold.total < 300) continue;
+        }
         if (itemData.maps && !itemData.maps['11']) continue;
-        // Exclure objets exclusifs à un champion spécifique (ex: Kalista lance, Gangplank upgrades, Ornn masterwork)
         if (itemData.requiredChampion || itemData.requiredAlly) continue;
 
         const cdragonMeta = this.cdragonItemsMap[id];
+        const merakiMeta = this.merakiItemsMap[id];
         const cleanDesc = this.cleanRiotItemDescription(itemData.description || itemData.plaintext || '');
         const existingStarter = Object.values(STARTER_ITEMS).find(s => s.id === id);
 
         const baseItem: LoLItem = {
           id,
-          name: itemData.name,
+          name: itemData.name || existingStarter?.name || `Objet #${id}`,
           description: cleanDesc || existingStarter?.description || itemData.plaintext || 'Objet League of Legends.',
           plainText: itemData.plaintext,
-          gold: itemData.gold.total,
+          gold: itemData.gold?.total ?? existingStarter?.gold ?? 400,
           tags: itemData.tags || existingStarter?.tags || ['Damage'],
           iconUrl: `https://ddragon.leagueoflegends.com/cdn/${this.currentVersion}/img/item/${id}.png`,
           stats: itemData.stats || {},
           isBoots: itemData.tags?.includes('Boots') || existingStarter?.isBoots,
-          isStarter: itemData.gold.total <= 500 || existingStarter?.isStarter,
+          isStarter:
+            isJunglePet ||
+            isWorldAtlas ||
+            (!isSupportEvo && (itemData.gold?.total <= 500 || existingStarter?.isStarter)),
+          isSupportQuestEvolution: isSupportEvo,
+          isJunglePet,
           depth: itemData.depth || (Array.isArray(itemData.from) ? 2 : 1),
           cdragonCategories: cdragonMeta?.categories || [],
         };
 
-        newItemsMap[id] = this.enrichItemStats(baseItem, itemData.description || '');
+        newItemsMap[id] = this.enrichItemStats(baseItem, itemData.description || '', merakiMeta);
       }
 
       this.items = newItemsMap;
@@ -465,27 +609,48 @@ class RiotDataService {
   }
 
   /**
-   * Extrait les vecteurs de statistiques exacts, les tags anti-menaces et la Gold Efficiency (%)
+   * Extrait les vecteurs de statistiques exacts (fusion DDragon + Meraki + Regex), les groupes uniques et la Gold Efficiency (%)
    */
-  private enrichItemStats(item: LoLItem, rawXmlDescription: string = ''): LoLItem {
+  private enrichItemStats(item: LoLItem, rawXmlDescription: string = '', merakiMeta?: any): LoLItem {
     const v = createEmptyStatVector();
     const s = item.stats || {};
-    const text = `${item.description} ${rawXmlDescription}`.toLowerCase();
+    const ms = merakiMeta?.stats;
+    const text = `${item.description} ${rawXmlDescription} ${merakiMeta?.passiveEffects || ''} ${merakiMeta?.activeEffects || ''}`.toLowerCase();
 
-    // 1. Extraction depuis l'objet officiel `stats` de Data Dragon
-    if (typeof s.FlatPhysicalDamageMod === 'number') v.ad += s.FlatPhysicalDamageMod;
-    if (typeof s.FlatMagicDamageMod === 'number') v.ap += s.FlatMagicDamageMod;
-    if (typeof s.FlatHPPoolMod === 'number') v.hp += s.FlatHPPoolMod;
-    if (typeof s.FlatArmorMod === 'number') v.armor += s.FlatArmorMod;
-    if (typeof s.FlatSpellBlockMod === 'number') v.mr += s.FlatSpellBlockMod;
-    if (typeof s.PercentAttackSpeedMod === 'number') v.as += Math.round(s.PercentAttackSpeedMod * 100);
-    if (typeof s.FlatCritChanceMod === 'number') v.crit += Math.round(s.FlatCritChanceMod * 100);
-    if (typeof s.PercentLifeStealMod === 'number') v.lifesteal += Math.round(s.PercentLifeStealMod * 100);
-    if (typeof s.FlatMovementSpeedMod === 'number') v.msFlat += s.FlatMovementSpeedMod;
-    if (typeof s.PercentMovementSpeedMod === 'number') v.msPct += Math.round(s.PercentMovementSpeedMod * 100);
-    if (typeof s.FlatMPPoolMod === 'number') v.mana += s.FlatMPPoolMod;
+    // 1. Prioriser Meraki quand disponible car les stats comme AH / Létalité / HSP / %Pen y sont exactes
+    if (ms) {
+      v.ad = ms.ad || 0;
+      v.ap = ms.ap || 0;
+      v.hp = ms.hp || 0;
+      v.armor = ms.armor || 0;
+      v.mr = ms.mr || 0;
+      v.as = ms.as || 0;
+      v.crit = ms.crit || 0;
+      v.ah = ms.ah || 0;
+      v.lethality = ms.lethality || 0;
+      v.armorPen = ms.armorPen || 0;
+      v.magicPen = ms.magicPen || 0;
+      v.flatMagicPen = ms.flatMagicPen || 0;
+      v.lifesteal = ms.lifesteal || 0;
+      v.msFlat = ms.msFlat || 0;
+      v.msPct = ms.msPct || 0;
+      v.mana = ms.mana || 0;
+      v.hsp = ms.hsp || 0;
+    } else {
+      if (typeof s.FlatPhysicalDamageMod === 'number') v.ad += s.FlatPhysicalDamageMod;
+      if (typeof s.FlatMagicDamageMod === 'number') v.ap += s.FlatMagicDamageMod;
+      if (typeof s.FlatHPPoolMod === 'number') v.hp += s.FlatHPPoolMod;
+      if (typeof s.FlatArmorMod === 'number') v.armor += s.FlatArmorMod;
+      if (typeof s.FlatSpellBlockMod === 'number') v.mr += s.FlatSpellBlockMod;
+      if (typeof s.PercentAttackSpeedMod === 'number') v.as += Math.round(s.PercentAttackSpeedMod * 100);
+      if (typeof s.FlatCritChanceMod === 'number') v.crit += Math.round(s.FlatCritChanceMod * 100);
+      if (typeof s.PercentLifeStealMod === 'number') v.lifesteal += Math.round(s.PercentLifeStealMod * 100);
+      if (typeof s.FlatMovementSpeedMod === 'number') v.msFlat += s.FlatMovementSpeedMod;
+      if (typeof s.PercentMovementSpeedMod === 'number') v.msPct += Math.round(s.PercentMovementSpeedMod * 100);
+      if (typeof s.FlatMPPoolMod === 'number') v.mana += s.FlatMPPoolMod;
+    }
 
-    // 2. Extraction des stats souvent omises de item.stats dans DDragon (AH, Létalité, %Pen, HSP, etc.)
+    // 2. Compléter via parsing XML/texte français & anglais si un champ est à 0
     const extractNum = (regex: RegExp): number => {
       const m = text.match(regex);
       return m ? parseFloat(m[1].replace(',', '.')) || 0 : 0;
@@ -501,54 +666,93 @@ class RiotDataService {
     if (v.msFlat === 0) v.msFlat = extractNum(/\+(\d+)\s*vitesse de déplacement(?!\s*%)/i);
     if (v.msPct === 0) v.msPct = extractNum(/\+(\d+(?:[.,]\d+)?)%\s*vitesse de déplacement/i);
 
-    v.ah = extractNum(/\+(\d+)\s*(?:accélération de compétence|ability haste|accélération)/i);
-    v.lethality = extractNum(/\+(\d+)\s*(?:létalité|lethality)/i);
-    v.armorPen = extractNum(/\+(\d+)%\s*(?:de\s*)?pénétration d'armure/i);
-    v.magicPen = extractNum(/\+(\d+)%\s*(?:de\s*)?pénétration magique/i);
-    v.flatMagicPen = extractNum(/\+(\d+)\s*(?:de\s*)?pénétration magique(?!\s*%)/i);
-    v.hsp = extractNum(/\+(\d+)%\s*(?:d'efficacité des\s*)?(?:soins et boucliers|heal and shield)/i);
-    if (v.lifesteal === 0) v.lifesteal = extractNum(/\+(\d+(?:[.,]\d+)?)%\s*(?:vol de vie|omnivampirisme)/i);
+    if (v.ah === 0) v.ah = extractNum(/\+(\d+)\s*(?:accélération de compétence|ability haste|accélération)/i);
+    if (v.lethality === 0) v.lethality = extractNum(/\+(\d+)\s*(?:létalité|lethality)/i);
+    if (v.armorPen === 0) v.armorPen = extractNum(/\+(\d+)%\s*(?:de\s*)?(?:pénétration d'armure|armor penetration)/i);
+    if (v.magicPen === 0) v.magicPen = extractNum(/\+(\d+)%\s*(?:de\s*)?(?:pénétration magique|magic penetration)/i);
+    if (v.flatMagicPen === 0) v.flatMagicPen = extractNum(/\+(\d+)\s*(?:de\s*)?(?:pénétration magique|magic penetration)(?!\s*%)/i);
+    if (v.hsp === 0) v.hsp = extractNum(/\+(\d+)%\s*(?:d'efficacité des\s*)?(?:soins et boucliers|heal and shield)/i);
+    if (v.lifesteal === 0) v.lifesteal = extractNum(/\+(\d+(?:[.,]\d+)?)%\s*(?:vol de vie|omnivampirisme|life steal|omnivamp)/i);
+    if (v.mana === 0) v.mana = extractNum(/\+(\d+)\s*mana(?!\s*regen|regén|régén)/i);
 
-    // 3. Détection des tags de contre-menace depuis les passifs/actifs Riot officiels
+    // 3. Détection des groupes uniques & contraintes de jeu
+    let uniqueGroup: UniqueItemGroup = item.uniqueGroup || UNIQUE_GROUP_BY_ID[item.id] || 'NONE';
+    if (uniqueGroup === 'NONE') {
+      if (item.isBoots) uniqueGroup = 'BOOTS';
+      else if (SUPPORT_ALL_QUEST_IDS.has(item.id)) uniqueGroup = 'SUPPORT_QUEST';
+      else if (JUNGLE_PET_IDS.has(item.id)) uniqueGroup = 'JUNGLE_PET';
+      else if (text.includes('lien vital') || text.includes('lifeline')) uniqueGroup = 'LIFELINE';
+      else if (text.includes('lame enchantée') || text.includes('spellblade')) uniqueGroup = 'SPELLBLADE';
+      else if (text.includes('immolation') || text.includes('immolate')) uniqueGroup = 'IMMOLATE';
+      else if (v.armorPen >= 25) uniqueGroup = 'LAST_WHISPER';
+      else if (v.magicPen >= 25) uniqueGroup = 'BLIGHT_PEN';
+    }
+
+    // Cas spécial 6664 (Rookern kaénique vs Hollow Radiance selon patch)
+    if (item.id === '6664' && !text.includes('immolat')) {
+      uniqueGroup = 'NONE';
+    }
+
+    // 4. Tags de contre-menace
     const threatTags: ItemThreatTag[] = [];
     if (text.includes('hémorragie') || text.includes('grievous wounds') || text.includes('soins réduits')) {
       threatTags.push('ANTI_HEAL');
     }
-    if (text.includes('réduit les boucliers') || text.includes('bouclier') && text.includes('crochet')) {
+    if (text.includes('réduit les boucliers') || text.includes('shield reaver') || item.id === '6695') {
       threatTags.push('ANTI_SHIELD');
     }
     if (
       v.armorPen >= 20 ||
       v.magicPen >= 25 ||
       text.includes('pv max') ||
-      text.includes('pv supplémentaires') ||
+      text.includes('max health') ||
       text.includes('réduit l\'armure') ||
       text.includes('réduit la résistance magique') ||
-      item.id === '3153' || item.id === '3151' || item.id === '3071' || item.id === '3036' || item.id === '3033' || item.id === '3135' || item.id === '4633'
+      ['3153', '3151', '3071', '3036', '3033', '3135', '3137', '4633', '3302'].includes(item.id)
     ) {
       threatTags.push('ANTI_TANK');
     }
     if (
       text.includes('stase') ||
+      text.includes('stasis') ||
       text.includes('résurrection') ||
+      text.includes('resurrect') ||
       text.includes('lien vital') ||
+      text.includes('lifeline') ||
       text.includes('bouclier anti-sorts') ||
-      item.id === '3157' || item.id === '3026' || item.id === '3053' || item.id === '3156' || item.id === '3102' || item.id === '6333'
+      ['3157', '3026', '3053', '3156', '3102', '6333', '6673', '3040'].includes(item.id)
     ) {
       threatTags.push('ANTI_BURST');
     }
     if (
       text.includes('ténacité') ||
+      text.includes('tenacity') ||
       text.includes('dissipe tous les contrôles') ||
-      item.id === '3111' || item.id === '3139' || item.id === '3140' || item.id === '3222'
+      ['3111', '3139', '3140', '3222'].includes(item.id)
     ) {
       threatTags.push('ANTI_CC');
     }
     if (
-      text.includes('coups critiques') && text.includes('réduit') ||
-      item.id === '3143' || item.id === '3110'
+      (text.includes('coups critiques') && text.includes('réduit')) ||
+      (text.includes('critical strike') && text.includes('reduce')) ||
+      ['3143', '3110'].includes(item.id)
     ) {
       threatTags.push('ANTI_CRIT');
+    }
+
+    // 5. Synergy Tags pour le moteur intelligent
+    const synergyTags: string[] = [];
+    if (v.crit > 0) synergyTags.push('CRIT');
+    if (text.includes('à l\'impact') || text.includes('on-hit') || ['3124', '3153', '6672', '3091', '3302', '3115'].includes(item.id)) {
+      synergyTags.push('ON_HIT');
+    }
+    if (uniqueGroup === 'SPELLBLADE') synergyTags.push('SPELLBLADE');
+    if (v.lethality > 0) synergyTags.push('LETHALITY');
+    if (v.hsp > 0 || ['3107', '6617', '3504', '6616', '6620', '3222', '2065'].includes(item.id)) {
+      synergyTags.push('ENCHANTER');
+    }
+    if (text.includes('brûl') || text.includes('burn') || ['3151', '2503', '3118', '3068'].includes(item.id)) {
+      synergyTags.push('BURN');
     }
 
     const goldValue = computeGoldValue(v);
@@ -560,13 +764,68 @@ class RiotDataService {
       goldValue,
       goldEfficiency,
       threatTags: Array.from(new Set(threatTags)),
+      uniqueGroup,
+      synergyTags,
+      isSupportQuestEvolution: item.isSupportQuestEvolution || SUPPORT_QUEST_EVOLUTION_IDS.has(item.id),
+      isJunglePet: item.isJunglePet || JUNGLE_PET_IDS.has(item.id),
+      rangedOnly: item.rangedOnly || RANGED_ONLY_ITEMS.has(item.id),
     };
   }
 
   /**
-   * Détermine automatiquement si le champion est AD, AP ou HYBRID à partir de CommunityDragon + DDragon
+   * Construit le profil de scaling détaillé d'un champion (Meraki + CDragon + Stats)
    */
-  private inferChampionDamageProfile(champ: LoLChampion): 'AD' | 'AP' | 'HYBRID' {
+  private buildChampionScalingProfile(champ: LoLChampion, meraki?: any): ChampionScalingProfile {
+    const isManaless = champ.stats.mp === 0;
+    const isMelee = (champ.attackType || ((champ.stats.attackrange ?? 175) >= 350 ? 'RANGED' : 'MELEE')) === 'MELEE';
+    const ms = meraki?.scaling;
+
+    const critChamps = new Set([
+      'Yasuo', 'Yone', 'Tryndamere', 'Jinx', 'Caitlyn', 'Aphelios', 'Sivir', 'Tristana',
+      'Xayah', 'Draven', 'Ashe', 'Jhin', 'Lucian', 'Samira', 'Nilah', 'Gangplank', 'Kindred', 'Yunara',
+    ]);
+    const onHitChamps = new Set([
+      'KogMaw', 'Vayne', 'Kaisa', 'Varus', 'Kalista', 'MasterYi', 'Belveth', 'Kayle',
+      'Azir', 'Teemo', 'Gwen', 'Twitch', 'Irelia', 'Jax', 'Warwick', 'Shyvana',
+    ]);
+    const spellbladeChamps = new Set([
+      'Ezreal', 'Camille', 'Jax', 'Fiora', 'Nasus', 'Yorick', 'Gangplank', 'Vi',
+      'MonkeyKing', 'Ekko', 'Fizz', 'Corki', 'Smolder', 'Hecarim', 'Trundle', 'Viktor', 'TwistedFate', 'Kassadin',
+    ]);
+    const hspChamps = new Set([
+      'Lulu', 'Janna', 'Nami', 'Soraka', 'Sona', 'Milio', 'Yuumi', 'Karma', 'Renata', 'Seraphine', 'Ivern', 'Taric', 'Rakan',
+    ]);
+    const lethalityChamps = new Set([
+      'Zed', 'Talon', 'Qiyana', 'KhaZix', 'Rengar', 'Kayn', 'Pyke', 'Naafiri', 'Pantheon', 'Jayce', 'Graves', 'MissFortune', 'Draven', 'Jhin', 'Varus',
+    ]);
+
+    const isAp = champ.damageProfile === 'AP';
+    const isHybrid = champ.damageProfile === 'HYBRID';
+
+    return {
+      adRatioScore: ms?.adRatioScore ?? (isAp ? 10 : 140),
+      apRatioScore: ms?.apRatioScore ?? (isAp ? 160 : isHybrid ? 110 : 15),
+      hpRatioScore: ms?.hpRatioScore ?? (champ.tags.includes('Tank') ? 45 : 10),
+      armorRatioScore: ms?.armorRatioScore ?? (['Malphite', 'Rammus', 'Ksante', 'Taric', 'Ornn'].includes(champ.id) ? 60 : 0),
+      mrRatioScore: ms?.mrRatioScore ?? (['Galio', 'Ornn', 'Ksante'].includes(champ.id) ? 45 : 0),
+      asSynergyScore: (champ.tags.includes('Marksman') || onHitChamps.has(champ.id) || critChamps.has(champ.id)) ? 85 : 20,
+      critSynergyScore: critChamps.has(champ.id) ? 95 : (ms?.critSynergyScore ?? (champ.tags.includes('Marksman') ? 70 : 0)),
+      onHitSynergyScore: onHitChamps.has(champ.id) ? 90 : (ms?.onHitSynergyScore ?? 0),
+      hspSynergyScore: hspChamps.has(champ.id) ? 95 : (ms?.hspSynergyScore ?? 0),
+      lethalitySynergyScore: lethalityChamps.has(champ.id)
+        ? 90
+        : (champ.tags.includes('Assassin') && !isAp && !critChamps.has(champ.id) && !onHitChamps.has(champ.id) && !champ.tags.includes('Fighter') ? 85 : 0),
+      spellbladeSynergyScore: spellbladeChamps.has(champ.id) ? 90 : 15,
+      isManaless,
+      isMelee,
+      source: meraki ? 'MERAKI+CDRAGON' : champ.tacticalInfo ? 'CDRAGON+DDRAGON' : 'HEURISTIC',
+    };
+  }
+
+  /**
+   * Détermine automatiquement si le champion est AD, AP ou HYBRID à partir de Meraki + CommunityDragon + DDragon
+   */
+  private inferChampionDamageProfile(champ: LoLChampion, meraki?: any): 'AD' | 'AP' | 'HYBRID' {
     const dt = champ.tacticalInfo?.damageType;
     if (dt === 'kMagic') return 'AP';
     if (dt === 'kPhysical') return 'AD';
@@ -576,20 +835,23 @@ class RiotDataService {
       'Akali', 'Diana', 'Ekko', 'Elise', 'Evelynn', 'Fizz', 'Gragas', 'Gwen',
       'Katarina', 'Kennen', 'Lillia', 'Mordekaiser', 'Nidalee', 'Rumble',
       'Shyvana', 'Singed', 'Sylas', 'Teemo', 'Vladimir', 'Amumu', 'Galio',
-      'Malphite', 'Maokai', 'Nunu', 'Zac', 'Aurora', 'Mel',
+      'Malphite', 'Maokai', 'Nunu', 'Zac', 'Aurora', 'Mel', 'Swain', 'Fiddlesticks',
+      'Zyra', 'Brand', 'Morgana', 'Karma', 'Seraphine', 'Lulu', 'Janna', 'Nami', 'Soraka', 'Sona', 'Milio', 'Yuumi', 'Renata',
     ]);
     const HYBRID_CHAMPS = new Set([
       'Kaisa', 'Kayle', 'KogMaw', 'Jax', 'Shaco', 'Twitch', 'Udyr', 'Varus',
-      'Volibear', 'Ezreal', 'Corki', 'Smolder', 'Yone', 'Akshan',
+      'Volibear', 'Ezreal', 'Corki', 'Smolder', 'Akshan', 'Katarina',
     ]);
 
     if (HYBRID_CHAMPS.has(champ.id)) return 'HYBRID';
     if (AP_ASSASSIN_FIGHTERS.has(champ.id)) return 'AP';
+    if (meraki?.scaling?.dominantDamage && ['AD', 'AP', 'HYBRID'].includes(meraki.scaling.dominantDamage)) {
+      return meraki.scaling.dominantDamage;
+    }
     if (champ.tags.includes('Marksman')) return 'AD';
     if (champ.tags.includes('Mage') && !champ.tags.includes('Fighter')) return 'AP';
     if (champ.tags.includes('Support') && !champ.tags.includes('Tank') && !champ.tags.includes('Fighter')) return 'AP';
 
-    // Vérification dans les textes de sorts
     const spellText = champ.spells.map(s => `${s.description} ${s.ratios || ''}`).join(' ').toLowerCase();
     const apHits = (spellText.match(/puissance|dégâts magiques|ap/g) || []).length;
     const adHits = (spellText.match(/dégâts d'attaque|dégâts physiques|ad/g) || []).length;
@@ -631,7 +893,7 @@ class RiotDataService {
       Smolder: ['Q', 'W', 'E'], Sona: ['Q', 'W', 'E'], Soraka: ['W', 'Q', 'E'], Swain: ['Q', 'E', 'W'],
       Sylas: ['W', 'Q', 'E'], Syndra: ['Q', 'E', 'W'], TahmKench: ['Q', 'W', 'E'], Talon: ['W', 'Q', 'E'],
       Teemo: ['E', 'Q', 'W'], Thresh: ['Q', 'E', 'W'], Tristana: ['E', 'Q', 'W'], Trundle: ['Q', 'W', 'E'],
-      Tryndamere: ['Q', 'E', 'W'], TwistedFate: ['Q', 'W', 'E'], Twitch: ['E', 'Q', 'W'], Udyr: ['Q', 'R', 'W'] as any,
+      Tryndamere: ['Q', 'E', 'W'], TwistedFate: ['Q', 'W', 'E'], Twitch: ['E', 'Q', 'W'], Udyr: ['Q', 'W', 'E'],
       Urgot: ['W', 'Q', 'E'], Varus: ['Q', 'W', 'E'], Vayne: ['W', 'Q', 'E'], Veigar: ['Q', 'W', 'E'],
       Velkoz: ['Q', 'W', 'E'], Vex: ['Q', 'W', 'E'], Vi: ['Q', 'E', 'W'], Viego: ['Q', 'W', 'E'],
       Viktor: ['E', 'Q', 'W'], Vladimir: ['Q', 'E', 'W'], Volibear: ['W', 'Q', 'E'], Warwick: ['W', 'Q', 'E'],
@@ -642,7 +904,6 @@ class RiotDataService {
     };
     if (OVERRIDES[champ.id]) return OVERRIDES[champ.id];
 
-    // Fallback basé sur cooldown et présence de dégâts/soins dans les sorts
     const qwe = (['Q', 'W', 'E'] as const).map(k => {
       const s = champ.spells.find(sp => sp.key === k);
       const text = (s?.description || '').toLowerCase();
@@ -655,9 +916,6 @@ class RiotDataService {
     return qwe.map(x => x.k);
   }
 
-  /**
-   * Synchronisation des runes officielles (runesReforged.json)
-   */
   private async syncRunesFromDDragon(forceRefresh: boolean): Promise<void> {
     try {
       const url = `https://ddragon.leagueoflegends.com/cdn/${this.currentVersion}/data/fr_FR/runesReforged.json`;
@@ -764,16 +1022,30 @@ class RiotDataService {
     return Object.values(this.items);
   }
 
+  getSupportQuestEvolutions(): LoLItem[] {
+    return Array.from(SUPPORT_QUEST_EVOLUTION_IDS)
+      .map(id => this.items[id])
+      .filter((i): i is LoLItem => Boolean(i));
+  }
+
+  getJunglePets(): LoLItem[] {
+    return Array.from(JUNGLE_PET_IDS)
+      .map(id => this.items[id])
+      .filter((i): i is LoLItem => Boolean(i));
+  }
+
   /**
-   * Retourne uniquement les objets légendaires/complétés achetables sur la Faille (hors bottes et starters)
+   * Retourne uniquement les objets légendaires/complétés achetables sur la Faille (hors bottes, starters, familiers et évolutions Atlas)
    */
   getCompletedLegendaryItems(): LoLItem[] {
     return Object.values(this.items).filter(
       item =>
         !item.isBoots &&
         !item.isStarter &&
+        !item.isSupportQuestEvolution &&
+        !item.isJunglePet &&
         item.gold >= 2100 &&
-        !['3865', '3866', '3867', '3869', '3870', '3871', '3876', '3877'].includes(item.id)
+        !SUPPORT_ALL_QUEST_IDS.has(item.id)
     );
   }
 

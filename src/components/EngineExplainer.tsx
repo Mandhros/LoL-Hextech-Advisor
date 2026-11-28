@@ -129,8 +129,9 @@ export const EngineExplainer: React.FC<EngineExplainerProps> = ({
               Moteur de Génération de Builds & Arbre de Décision
             </h2>
             <p className="text-xs text-slate-300 mt-1 max-w-3xl leading-relaxed">
-              Chaque fiche de build est calculée en direct à partir des données officielles Riot Data Dragon et
-              CommunityDragon pour {activeChamp?.name || 'le champion actif'} ({role}) face à votre draft actuelle.
+              Chaque fiche de build est calculée en direct à partir des données Data Dragon, CommunityDragon,
+              Meraki Analytics ({sourceStatus.merakiConnected ? 'connecté' : 'repli local'}) et des taux globaux par
+              rôle ({sourceStatus.globalRatesConnected ? 'actifs' : 'heuristique'}) pour {activeChamp?.name || 'le champion actif'} ({role}).
             </p>
           </div>
 
@@ -155,23 +156,23 @@ export const EngineExplainer: React.FC<EngineExplainerProps> = ({
           <div className="p-3.5 rounded-lg bg-[#050B14] border border-slate-800 space-y-1.5">
             <div className="flex items-center gap-2 text-[#0AC8B9] font-mono font-bold">
               <Database className="w-4 h-4" />
-              <span>01. Extraction Riot</span>
+              <span>01. Extraction Ouverte</span>
             </div>
             <p className="text-slate-300 leading-relaxed">
-              Récupération sans clé de <span className="font-mono text-slate-100">item.json</span>,{' '}
-              <span className="font-mono text-slate-100">champion.json</span> et des profils tactiques
-              CommunityDragon (<span className="font-mono text-slate-100">damageType</span> &amp; coefficients).
+              Récupération sans clé de <span className="font-mono text-slate-100">Data Dragon</span>,{' '}
+              <span className="font-mono text-slate-100">CommunityDragon</span> et{' '}
+              <span className="font-mono text-slate-100">Meraki Analytics</span> (ratios de sorts, portée, taux par rôle).
             </p>
           </div>
 
           <div className="p-3.5 rounded-lg bg-[#050B14] border border-slate-800 space-y-1.5">
             <div className="flex items-center gap-2 text-[#C8AA6E] font-mono font-bold">
               <Calculator className="w-4 h-4" />
-              <span>02. Normalisation Or &amp; EHP</span>
+              <span>02. Règles Rôles &amp; Groupes</span>
             </div>
             <p className="text-slate-300 leading-relaxed">
-              Chaque objet légendaire est converti en vecteur de 17 stats, mesuré en{' '}
-              <span className="text-slate-100 font-semibold">Gold Efficiency (%)</span> et tagué par contre-menace.
+              Impose <span className="text-slate-100 font-semibold">Atlas + Évolution</span> en Support,{' '}
+              <span className="text-slate-100 font-semibold">Familier</span> en Jungle, bloque le mana sur les sans-mana et évite les doublons uniques.
             </p>
           </div>
 
@@ -181,8 +182,8 @@ export const EngineExplainer: React.FC<EngineExplainerProps> = ({
               <span>03. Scoring Multi-Axes</span>
             </div>
             <p className="text-slate-300 leading-relaxed">
-              Les {liveMath?.totalEvaluatedItems || 90}+ objets complets sont classés pour les 4 archétypes
-              (Méta, {liveMath?.carryVariant || 'ADC'}, Bruiser, Tank) sans doublon.
+              Les {liveMath?.totalEvaluatedItems || 90}+ objets complets sont classés pour 5 builds algorithmiques
+              (Viable 1, Viable 2, {liveMath?.carryVariant || 'ADC'}, Bruiser, Tank).
             </p>
           </div>
 
@@ -192,8 +193,7 @@ export const EngineExplainer: React.FC<EngineExplainerProps> = ({
               <span>04. Décision &amp; Broken IA</span>
             </div>
             <p className="text-slate-300 leading-relaxed">
-              L'arbre de décision sélectionne le build optimal pour la draft et génère les achats prioritaires.
-              Gemini gère le Build 5 à la demande.
+              L'arbre de décision recommande la meilleure voie selon la draft. Gemini génère et valide le Build 6 à la demande.
             </p>
           </div>
         </div>
@@ -409,15 +409,15 @@ export const EngineExplainer: React.FC<EngineExplainerProps> = ({
           </div>
         </section>
 
-        {/* Comparaison des 4 Archétypes générés */}
+        {/* Comparaison des 5 Builds algorithmiques générés */}
         <section className="lg:col-span-5 bg-[#091428] border border-slate-800 rounded-xl p-5 space-y-3">
           <h3 className="text-sm font-bold text-[#F0E6D2] font-hextech flex items-center gap-2">
             <ShieldCheck className="w-4 h-4 text-[#C8AA6E]" />
-            <span>Comparatif des Archétypes Générés</span>
+            <span>Comparatif des 5 Builds Algorithmiques</span>
           </h3>
 
           <div className="space-y-2.5 text-xs">
-            {builds.slice(0, 4).map(b => (
+            {builds.slice(0, 5).map(b => (
               <div
                 key={b.id}
                 className={`p-3 rounded-lg border ${

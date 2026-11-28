@@ -902,10 +902,10 @@ export const DraftArena: React.FC<DraftArenaProps> = ({
 
           <button
             onClick={() => { soundEffects.playLockIn(); onGenerateBuilds(); }}
-            className="flex-1 md:flex-none flex items-center justify-center gap-2 px-4 py-2 text-xs font-bold text-[#091428] bg-gradient-to-r from-[#C8AA6E] via-[#F0E6D2] to-[#C8AA6E] hover:brightness-110 rounded-lg shadow-lg transition-all transform active:scale-95 whitespace-nowrap"
+            className="flex-1 md:flex-none flex items-center justify-center gap-2 px-4 py-2 text-xs font-bold text-[#091428] bg-gradient-to-r from-[#C8AA6E] via-[#F0E6D2] to-[#C8AA6E] hover:brightness-110 rounded-lg shadow-lg transition-all transform active:scale-95 whitespace-nowrap cursor-pointer"
           >
             <Wand2 className="w-4 h-4 text-[#091428]" />
-            Générer les 5 Builds
+            Voir les 6 Builds
           </button>
         </div>
 

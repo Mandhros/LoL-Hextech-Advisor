@@ -129,42 +129,54 @@ export class GeminiService {
     raw: any
   ): LoLBuild {
     const carryVariant = buildEngine.resolveCarryVariant(champion, role);
-    const starter =
-      riotDataService.getItemById(raw.starterItemName) ||
-      buildEngine.selectStarterItem(champion, role, 'BROKEN_AI', carryVariant);
+    const profile = buildEngine.analyzeChampionArchetypeProfile(champion, role);
+    const enemyLaner = draft.enemies[role];
+
+    // Starter strictement conforme au rôle (Support = Atlas, Jungle = Familier, jamais Doran en Jungle)
+    let starter = riotDataService.getItemById(raw.starterItemName);
+    if (role === 'SUPPORT') {
+      starter = riotDataService.getItemById('3865')!;
+    } else if (role === 'JUNGLE') {
+      if (!starter || !starter.isJunglePet) {
+        starter = buildEngine.selectStarterItem(champion, role, 'BROKEN_AI', carryVariant, enemyLaner);
+      }
+    } else if (!starter || !starter.isStarter || starter.isJunglePet || starter.id === '3865') {
+      starter = buildEngine.selectStarterItem(champion, role, 'BROKEN_AI', carryVariant, enemyLaner);
+    }
+
+    // Évolution de quête Support obligatoire si rôle SUPPORT
+    let supportQuestItem: LoLItem | undefined;
+    if (role === 'SUPPORT') {
+      const candidateEvo = raw.supportQuestItemName ? riotDataService.getItemById(raw.supportQuestItemName) : undefined;
+      supportQuestItem =
+        candidateEvo && candidateEvo.isSupportQuestEvolution
+          ? candidateEvo
+          : buildEngine.selectSupportQuestEvolution(champion, 'BROKEN_AI', profile, analysis);
+    }
 
     let boots = riotDataService.getItemById(raw.bootsName);
     if (!boots || !boots.isBoots) {
-      boots = buildEngine.selectOptimalBoots(champion, role, 'BROKEN_AI', carryVariant, analysis);
+      boots = buildEngine.selectOptimalBoots(champion, role, 'BROKEN_AI', carryVariant, analysis, enemyLaner);
     }
 
-    // Mapper les 6 objets demandés (coreItemNames + lateItemNames) en garantissant 6 objets légendaires uniques
+    // Mapper les objets demandés puis valider/normaliser via les garde-fous du buildEngine
     const rawNames = [...(raw.coreItemNames || []), ...(raw.lateItemNames || [])];
-    const chosen: LoLItem[] = [];
-    const seenIds = new Set<string>();
+    const resolvedRawItems = rawNames
+      .map((name: string) => riotDataService.getItemById(name))
+      .filter((item): item is LoLItem => Boolean(item));
 
-    for (const name of rawNames) {
-      if (chosen.length >= 6) break;
-      const found = riotDataService.getItemById(name);
-      if (found && !found.isBoots && !found.isStarter && !seenIds.has(found.id)) {
-        seenIds.add(found.id);
-        chosen.push(found);
-      }
-    }
-
-    // Compléter jusqu'à 6 objets si l'IA a retourné un nom non reconnu ou moins de 6 objets
-    const completedPool = riotDataService.getCompletedLegendaryItems();
-    for (const candidate of completedPool) {
-      if (chosen.length >= 6) break;
-      if (!seenIds.has(candidate.id) && (candidate.goldEfficiency || 100) >= 95) {
-        seenIds.add(candidate.id);
-        chosen.push(candidate);
-      }
-    }
+    const targetCount = role === 'SUPPORT' ? 5 : 6;
+    const chosen = buildEngine.validateAndNormalizeBuildItems(
+      resolvedRawItems,
+      champion,
+      role,
+      analysis,
+      supportQuestItem
+    );
 
     const situationalItems = (raw.situationalItemNames || [])
       .map((n: string) => riotDataService.getItemById(n))
-      .filter((i: LoLItem | undefined): i is LoLItem => Boolean(i && !i.isBoots && !i.isStarter))
+      .filter((i: LoLItem | undefined): i is LoLItem => Boolean(i && !i.isBoots && !i.isStarter && !i.isSupportQuestEvolution))
       .slice(0, 3);
 
     const primaryTreeKey: RuneTreeKey = (['Precision', 'Domination', 'Sorcery', 'Resolve', 'Inspiration'].includes(
@@ -195,7 +207,7 @@ export class GeminiService {
     }
 
     const gameSpecificItems = buildEngine.buildGameSpecificItems(champion, 'BROKEN_AI', carryVariant, analysis);
-    const buyPriority = buildEngine.buildBuyPriority(starter, boots, chosen, 'BROKEN_AI', analysis);
+    const buyPriority = buildEngine.buildBuyPriority(starter, boots, chosen, 'BROKEN_AI', analysis, supportQuestItem);
 
     const title =
       raw.title && raw.title.includes(champion.name) ? raw.title : `${raw.title || 'Build Broken'} (${champion.name})`;
@@ -203,7 +215,8 @@ export class GeminiService {
     return {
       id: `${champion.id}-broken-ai-${role.toLowerCase()}`,
       type: 'BROKEN_AI',
-      badgeLabel: 'BUILD 5 : BROKEN IA',
+      viabilityGroup: 'AI',
+      badgeLabel: 'BUILD 6 : BROKEN IA',
       title,
       tagline: raw.tagline || 'Abus mécanique généré sur le kit officiel.',
       mechanicAbused: raw.mechanicAbused || raw.tagline,
@@ -212,12 +225,13 @@ export class GeminiService {
       powerSpikes:
         Array.isArray(raw.powerSpikes) && raw.powerSpikes.length > 0
           ? raw.powerSpikes
-          : ['1er Objet Broken', 'Niveau 6', 'Full Build 6 Objets + Botte'],
+          : ['1er Objet Broken', 'Niveau 6', `Full Build ${targetCount} Objets + Botte`],
       starterItems: [starter],
+      supportQuestItem,
       boots,
       coreItems: chosen.slice(0, 3),
-      lateItems: chosen.slice(3, 6),
-      fullItems: chosen.slice(0, 6),
+      lateItems: chosen.slice(3, targetCount),
+      fullItems: chosen.slice(0, targetCount),
       situationalItems,
       buyPriority,
       gameSpecificItems,

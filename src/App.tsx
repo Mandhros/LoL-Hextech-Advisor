@@ -14,6 +14,8 @@ import { ApiKeyModal } from './components/ApiKeyModal';
 import { GitHubPagesGuideModal } from './components/GitHubPagesGuideModal';
 import { LcuSyncModal } from './components/LcuSyncModal';
 import { DpmMatchupCard } from './components/DpmMatchupCard';
+import { DraftSyncModal } from './components/DraftSyncModal';
+import { ChampionSelectModal } from './components/ChampionSelectModal';
 
 import { LoLChampion, LoLRole, DraftState, LoLBuild, DraftSuggestion, CoachDraftDiagnosis } from './types/lol';
 import { riotDataService } from './services/riotDataService';
@@ -26,7 +28,7 @@ import { Shield, RefreshCw } from 'lucide-react';
 export default function App() {
   const [isDataLoaded, setIsDataLoaded] = useState(false);
   const [patchVersion, setPatchVersion] = useState('14.23.1');
-  const [activeView, setActiveView] = useState<'draft' | 'builds' | 'stats'>('draft');
+  const [activeView, setActiveView] = useState<'draft' | 'builds' | 'stats'>('builds');
   const [isSyncingPatch, setIsSyncingPatch] = useState(false);
 
   // Draft 5v5 State avec Picks et 10 Bans
@@ -73,6 +75,8 @@ export default function App() {
   const [isApiKeyModalOpen, setIsApiKeyModalOpen] = useState(false);
   const [isGitHubModalOpen, setIsGitHubModalOpen] = useState(false);
   const [isLcuModalOpen, setIsLcuModalOpen] = useState(false);
+  const [isDraftSyncModalOpen, setIsDraftSyncModalOpen] = useState(false);
+  const [isEmptyChampModalOpen, setIsEmptyChampModalOpen] = useState(false);
 
   // Initialisation des données au montage
   useEffect(() => {
@@ -169,7 +173,7 @@ export default function App() {
     return buildEngine.analyzeComp(draft);
   }, [draft]);
 
-  // Génération instantanée et locale des 5 builds (1-4 Riot/CDragon + 5 aperçu Broken avant clic IA)
+  // Génération instantanée et locale des 6 builds (1-5 Meraki/Riot + 6 aperçu Broken avant clic IA)
   const generateAllBuilds = useCallback((champ: LoLChampion, currentDraft: DraftState, targetRole?: LoLRole) => {
     if (!champ) return;
     const effectiveRole = targetRole || currentDraft.playerRole;
@@ -184,10 +188,10 @@ export default function App() {
         if (hydrated) {
           setBuilds(prev => {
             const refreshed = buildEngine.generateAllBuilds(hydrated, currentDraft, effectiveRole);
-            // Préserver un éventuel Build 5 Broken déjà généré par l'IA pour ce même champion/rôle
-            const existingAi = prev[4];
+            // Préserver un éventuel Build 6 Broken déjà généré par l'IA pour ce même champion/rôle
+            const existingAi = prev[5];
             if (existingAi && existingAi.isAiGenerated && existingAi.id.startsWith(`${hydrated.id}-broken-ai-${effectiveRole.toLowerCase()}`)) {
-              refreshed[4] = existingAi;
+              refreshed[5] = existingAi;
             }
             return refreshed;
           });
@@ -196,7 +200,7 @@ export default function App() {
       .catch(() => {});
   }, []);
 
-  // Génération manuelle du Build #5 Broken IA (déclenchée uniquement sur clic bouton pour économiser le quota)
+  // Génération manuelle du Build #6 Broken IA (déclenchée uniquement sur clic bouton pour économiser le quota)
   const handleGenerateBrokenAiBuild = useCallback(async () => {
     if (!draft.playerChampion || isGeneratingAi) return;
     soundEffects.playSelect();
@@ -218,8 +222,8 @@ export default function App() {
       }
 
       setBuilds(prev => {
-        if (prev.length < 4) return prev;
-        return [...prev.slice(0, 4), aiBrokenBuild];
+        if (prev.length < 5) return prev;
+        return [...prev.slice(0, 5), aiBrokenBuild];
       });
     } catch (err: any) {
       setAiError(err?.message || 'Erreur lors de la génération IA.');
@@ -431,7 +435,40 @@ export default function App() {
     }
   };
 
-  // Bouton "Générer les 5 Builds"
+  // Sélection directe du champion joueur depuis l'onglet 1 (Build Coach)
+  const handleSelectPlayerChampionDirect = (champ: LoLChampion) => {
+    setDraft(prev => {
+      const newDraft: DraftState = {
+        ...prev,
+        allies: {
+          ...prev.allies,
+          [prev.playerRole]: champ,
+        },
+        playerChampion: champ,
+      };
+      generateAllBuilds(champ, newDraft, prev.playerRole);
+      return newDraft;
+    });
+  };
+
+  // Sélection directe de l'opposant de lane depuis l'onglet 1 (Build Coach)
+  const handleSelectEnemyLanerDirect = (champ: LoLChampion | null) => {
+    setDraft(prev => {
+      const newDraft: DraftState = {
+        ...prev,
+        enemies: {
+          ...prev.enemies,
+          [prev.playerRole]: champ,
+        },
+      };
+      if (newDraft.playerChampion) {
+        generateAllBuilds(newDraft.playerChampion, newDraft, prev.playerRole);
+      }
+      return newDraft;
+    });
+  };
+
+  // Bouton "Voir les 6 Builds"
   const handleGenerateBuildsClick = () => {
     if (draft.playerChampion) {
       generateAllBuilds(draft.playerChampion, draft);
@@ -516,20 +553,33 @@ export default function App() {
             />
           </div>
         ) : activeView === 'builds' ? (
-          /* Builds Viewer (Cockpit Second Écran) */
+          /* Builds Coach (Onglet 1 Prioritaire) */
           <div className="space-y-6 animate-in fade-in">
             {draft.playerChampion ? (
-              <BuildsViewer
-                champion={draft.playerChampion}
-                currentRole={draft.playerRole}
-                draft={draft}
-                compAnalysis={compAnalysis}
-                onSelectRole={handleChangePlayerRole}
-                builds={builds}
-                isGeneratingAi={isGeneratingAi}
-                aiError={aiError}
-                onGenerateBrokenAiBuild={handleGenerateBrokenAiBuild}
-              />
+              <>
+                <BuildsViewer
+                  champion={draft.playerChampion}
+                  allChampions={allChampions}
+                  currentRole={draft.playerRole}
+                  draft={draft}
+                  compAnalysis={compAnalysis}
+                  onSelectRole={handleChangePlayerRole}
+                  onSelectPlayerChampion={handleSelectPlayerChampionDirect}
+                  onSelectEnemyLaner={handleSelectEnemyLanerDirect}
+                  onOpenDraftSyncModal={() => setIsDraftSyncModalOpen(true)}
+                  builds={builds}
+                  isGeneratingAi={isGeneratingAi}
+                  aiError={aiError}
+                  onGenerateBrokenAiBuild={handleGenerateBrokenAiBuild}
+                />
+                {draft.enemies[draft.playerRole] && (
+                  <DpmMatchupCard
+                    playerChampion={draft.playerChampion}
+                    enemyChampion={draft.enemies[draft.playerRole]}
+                    role={draft.playerRole}
+                  />
+                )}
+              </>
             ) : (
               <div className="bg-[#091428] border border-slate-800 rounded-xl p-12 text-center space-y-4">
                 <Shield className="w-12 h-12 text-[#C8AA6E] mx-auto opacity-60" />
@@ -537,14 +587,28 @@ export default function App() {
                   Aucun champion assigné pour votre rôle ({draft.playerRole})
                 </h3>
                 <p className="text-xs text-slate-400 max-w-md mx-auto">
-                  Sélectionnez un champion dans le simulateur de draft pour générer les 5 builds Riot et le plan de jeu.
+                  Choisissez directement un champion ci-dessous ou configurez votre draft complète pour générer les 6 builds.
                 </p>
-                <button
-                  onClick={() => { soundEffects.playSelect(); setActiveView('draft'); }}
-                  className="px-4 py-2 text-xs font-bold text-[#091428] bg-gradient-to-r from-[#C8AA6E] to-[#F0E6D2] rounded-lg transition-all cursor-pointer"
-                >
-                  Retourner au Simulateur
-                </button>
+                <div className="flex items-center justify-center gap-3">
+                  <button
+                    onClick={() => {
+                      soundEffects.playSelect();
+                      setIsEmptyChampModalOpen(true);
+                    }}
+                    className="px-4 py-2 text-xs font-bold text-[#091428] bg-gradient-to-r from-[#C8AA6E] to-[#F0E6D2] rounded-lg transition-all cursor-pointer"
+                  >
+                    Choisir un champion
+                  </button>
+                  <button
+                    onClick={() => {
+                      soundEffects.playSelect();
+                      setIsDraftSyncModalOpen(true);
+                    }}
+                    className="px-4 py-2 text-xs font-semibold text-[#0AC8B9] bg-[#050B14] border border-[#0AC8B9]/40 rounded-lg transition-all cursor-pointer"
+                  >
+                    Ouvrir Draft 5v5
+                  </button>
+                </div>
               </div>
             )}
           </div>
@@ -591,6 +655,31 @@ export default function App() {
         onApplyDraft={handleApplyLcuDraft}
       />
 
+      <DraftSyncModal
+        isOpen={isDraftSyncModalOpen}
+        draft={draft}
+        compAnalysis={compAnalysis}
+        allChampions={allChampions}
+        pickedChampionIds={pickedChampionIds}
+        bannedChampionIds={bannedChampionIds}
+        onAssignChampion={handleAssignChampion}
+        onClearPickSlot={handleClearPickSlot}
+        onClearBanSlot={handleClearBanSlot}
+        onChangePlayerRole={handleChangePlayerRole}
+        onResetDraft={handleResetDraft}
+        onOpenLcuModal={() => setIsLcuModalOpen(true)}
+        onClose={() => setIsDraftSyncModalOpen(false)}
+      />
+
+      <ChampionSelectModal
+        isOpen={isEmptyChampModalOpen}
+        title={`Sélectionner votre champion (${draft.playerRole})`}
+        champions={allChampions}
+        defaultRoleFilter={draft.playerRole}
+        onSelectChampion={handleSelectPlayerChampionDirect}
+        onClose={() => setIsEmptyChampModalOpen(false)}
+      />
+
       {/* Footer avec accès discret Déploiement GitHub et synchronisation Riot */}
       <footer className="mt-auto py-6 border-t border-slate-900 bg-[#02050B] text-slate-500 text-xs">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-4">
@@ -599,7 +688,7 @@ export default function App() {
             <span>·</span>
             <span className="font-mono text-[11px] text-[#0AC8B9]">Patch Riot {patchVersion}</span>
             <span>·</span>
-            <span>Data Dragon &amp; CommunityDragon</span>
+            <span>Data Dragon · CommunityDragon · Meraki Analytics</span>
           </div>
 
           <div className="flex items-center gap-4 text-[11px]">

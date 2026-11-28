@@ -19,6 +19,279 @@ const PORT = process.env.PORT || 3000;
 
 app.use(express.json());
 
+// === CACHE MÉMOIRE POUR LES API OUVERTES (SANS COMPTE / SANS CLÉ) ===
+interface CachedPayload<T> {
+  data: T;
+  fetchedAt: number;
+}
+const OPEN_API_CACHE_TTL_MS = 30 * 60 * 1000; // 30 min
+let merakiChampionsCache: CachedPayload<Record<string, any>> | null = null;
+let merakiItemsCache: CachedPayload<Record<string, any>> | null = null;
+let championRatesCache: CachedPayload<{ source: string; data: Record<string, any> }> | null = null;
+
+function summarizeMerakiAbilities(abilities: any) {
+  let adRatioScore = 0;
+  let apRatioScore = 0;
+  let hpRatioScore = 0;
+  let armorRatioScore = 0;
+  let mrRatioScore = 0;
+  let hspSynergyScore = 0;
+  let onHitSynergyScore = 0;
+  let critSynergyScore = 0;
+  let magicEffects = 0;
+  let physicalEffects = 0;
+
+  if (!abilities || typeof abilities !== 'object') {
+    return {
+      adRatioScore,
+      apRatioScore,
+      hpRatioScore,
+      armorRatioScore,
+      mrRatioScore,
+      hspSynergyScore,
+      onHitSynergyScore,
+      critSynergyScore,
+      dominantDamage: 'MIXED',
+    };
+  }
+
+  for (const slotKey of ['P', 'Q', 'W', 'E', 'R']) {
+    const list = Array.isArray(abilities[slotKey]) ? abilities[slotKey] : [];
+    for (const spell of list) {
+      const effects = Array.isArray(spell?.effects) ? spell.effects : [];
+      for (const eff of effects) {
+        const desc = String(eff?.description || '').toLowerCase();
+        if (desc.includes('magic damage')) magicEffects++;
+        if (desc.includes('physical damage')) physicalEffects++;
+        if (desc.includes('heal') || desc.includes('shield')) hspSynergyScore += 10;
+        if (desc.includes('on-hit') || desc.includes('basic attack')) onHitSynergyScore += 8;
+        if (desc.includes('critical')) critSynergyScore += 12;
+
+        const levelings = Array.isArray(eff?.leveling) ? eff.leveling : [];
+        for (const lvl of levelings) {
+          const modifiers = Array.isArray(lvl?.modifiers) ? lvl.modifiers : [];
+          for (const mod of modifiers) {
+            const units = Array.isArray(mod?.units) ? mod.units : [];
+            const values = Array.isArray(mod?.values) ? mod.values : [];
+            const maxVal = values.length > 0 ? Math.max(...values.filter((v: any) => typeof v === 'number')) : 0;
+            for (const u of units) {
+              const unitStr = String(u || '').toLowerCase();
+              if (unitStr.includes('ap')) apRatioScore += Math.min(180, maxVal || 40);
+              else if (unitStr.includes('ad')) adRatioScore += Math.min(180, maxVal || 40);
+              else if (unitStr.includes('health') || unitStr.includes('hp')) hpRatioScore += Math.min(80, maxVal * 3 || 15);
+              else if (unitStr.includes('armor')) armorRatioScore += Math.min(80, maxVal || 20);
+              else if (unitStr.includes('magic resistance') || unitStr.includes('mr')) mrRatioScore += Math.min(80, maxVal || 20);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const dominantDamage =
+    apRatioScore > adRatioScore * 1.35 || (magicEffects > physicalEffects * 1.5 && apRatioScore > 0)
+      ? 'AP'
+      : adRatioScore > apRatioScore * 1.35 || (physicalEffects > magicEffects * 1.5 && adRatioScore > 0)
+      ? 'AD'
+      : 'HYBRID';
+
+  return {
+    adRatioScore: Math.round(adRatioScore),
+    apRatioScore: Math.round(apRatioScore),
+    hpRatioScore: Math.round(hpRatioScore),
+    armorRatioScore: Math.round(armorRatioScore),
+    mrRatioScore: Math.round(mrRatioScore),
+    hspSynergyScore: Math.round(hspSynergyScore),
+    onHitSynergyScore: Math.round(onHitSynergyScore),
+    critSynergyScore: Math.round(critSynergyScore),
+    dominantDamage,
+  };
+}
+
+/**
+ * GET /api/lol-data/meraki-champions
+ * Données statiques enrichies (ratios réels de sorts, portée, ressource, rôles) via Meraki Analytics CDN (sans clé).
+ */
+app.get('/api/lol-data/meraki-champions', async (req, res) => {
+  try {
+    const force = req.query.refresh === '1';
+    if (!force && merakiChampionsCache && Date.now() - merakiChampionsCache.fetchedAt < OPEN_API_CACHE_TTL_MS) {
+      return res.json({ source: 'meraki-cache', champions: merakiChampionsCache.data });
+    }
+
+    const resp = await fetch('https://cdn.merakianalytics.com/riot/lol/resources/latest/en-US/champions.json');
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const raw = await resp.json();
+
+    const compact: Record<string, any> = {};
+    for (const [key, champ] of Object.entries<any>(raw || {})) {
+      const range = champ?.stats?.attackRange?.flat ?? 175;
+      const summary = summarizeMerakiAbilities(champ?.abilities);
+      compact[key] = {
+        id: champ.id,
+        key: champ.key || key,
+        name: champ.name,
+        resource: champ.resource || 'MANA',
+        attackType: range >= 350 ? 'RANGED' : 'MELEE',
+        attackRange: range,
+        roles: Array.isArray(champ.roles) ? champ.roles : [],
+        attributeRatings: champ.attributeRatings || {},
+        scaling: summary,
+      };
+    }
+
+    merakiChampionsCache = { data: compact, fetchedAt: Date.now() };
+    return res.json({ source: 'meraki-live', champions: compact });
+  } catch (err: any) {
+    console.warn('Meraki champions indisponible:', err?.message);
+    return res.status(200).json({ source: 'unavailable', champions: {} });
+  }
+});
+
+/**
+ * GET /api/lol-data/meraki-items
+ * Statistiques exactes (AH, Létalité, %Pen, HSP, On-Hit, Passifs) via Meraki Analytics CDN (sans clé).
+ */
+app.get('/api/lol-data/meraki-items', async (req, res) => {
+  try {
+    const force = req.query.refresh === '1';
+    if (!force && merakiItemsCache && Date.now() - merakiItemsCache.fetchedAt < OPEN_API_CACHE_TTL_MS) {
+      return res.json({ source: 'meraki-cache', items: merakiItemsCache.data });
+    }
+
+    const resp = await fetch('https://cdn.merakianalytics.com/riot/lol/resources/latest/en-US/items.json');
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const raw = await resp.json();
+
+    const compact: Record<string, any> = {};
+    for (const [id, item] of Object.entries<any>(raw || {})) {
+      if (!item || item.removed) continue;
+      const s = item.stats || {};
+      const readFlat = (obj: any) => (obj?.flat || 0);
+      const readPct = (obj: any) => (obj?.percent || 0);
+
+      compact[id] = {
+        id: String(item.id || id),
+        name: item.name,
+        tier: item.tier,
+        rank: Array.isArray(item.rank) ? item.rank : [],
+        gold: item.shop?.prices?.total ?? 0,
+        purchasable: item.shop?.purchasable ?? true,
+        maps: item.maps || [],
+        stats: {
+          ad: readFlat(s.attackDamage),
+          ap: readFlat(s.abilityPower),
+          hp: readFlat(s.health),
+          armor: readFlat(s.armor),
+          mr: readFlat(s.magicResistance),
+          as: readPct(s.attackSpeed) || readFlat(s.attackSpeed),
+          crit: readPct(s.criticalStrikeChance) || readFlat(s.criticalStrikeChance),
+          ah: readFlat(s.abilityHaste),
+          lethality: readFlat(s.lethality),
+          armorPen: readPct(s.armorPenetration),
+          magicPen: readPct(s.magicPenetration),
+          flatMagicPen: readFlat(s.magicPenetration),
+          lifesteal: readPct(s.lifesteal) || readPct(s.omnivamp),
+          msFlat: readFlat(s.movespeed),
+          msPct: readPct(s.movespeed),
+          mana: readFlat(s.mana),
+          hsp: readPct(s.healAndShieldPower),
+        },
+        passiveNames: Array.isArray(item.passives) ? item.passives.map((p: any) => String(p?.name || '')).filter(Boolean) : [],
+        passiveEffects: Array.isArray(item.passives) ? item.passives.map((p: any) => String(p?.effects || '')).join(' ') : '',
+        activeEffects: Array.isArray(item.active) ? item.active.map((a: any) => String(a?.effects || '')).join(' ') : '',
+        simpleDescription: item.simpleDescription || '',
+      };
+    }
+
+    merakiItemsCache = { data: compact, fetchedAt: Date.now() };
+    return res.json({ source: 'meraki-live', items: compact });
+  } catch (err: any) {
+    console.warn('Meraki items indisponible:', err?.message);
+    return res.status(200).json({ source: 'unavailable', items: {} });
+  }
+});
+
+/**
+ * GET /api/lol-data/champion-rates
+ * Taux globaux par champion et rôle (playRate, winRate, banRate) via Meraki championrates.json
+ * avec repli automatique sur CommunityDragon rcp-fe-lol-champion-statistics.
+ */
+app.get('/api/lol-data/champion-rates', async (req, res) => {
+  try {
+    const force = req.query.refresh === '1';
+    if (!force && championRatesCache && Date.now() - championRatesCache.fetchedAt < OPEN_API_CACHE_TTL_MS) {
+      return res.json(championRatesCache.data);
+    }
+
+    const normalizeRole = (r: string) => {
+      const up = r.toUpperCase();
+      if (up === 'MIDDLE') return 'MID';
+      if (up === 'UTILITY') return 'SUPPORT';
+      return up;
+    };
+
+    // 1. Essayer Meraki championrates.json (sans clé)
+    try {
+      const mResp = await fetch('https://cdn.merakianalytics.com/riot/lol/resources/latest/en-US/championrates.json');
+      if (mResp.ok) {
+        const mJson = await mResp.json();
+        const rawData = mJson?.data || mJson;
+        if (rawData && typeof rawData === 'object' && Object.keys(rawData).length > 20) {
+          const normalized: Record<string, Record<string, any>> = {};
+          for (const [champKey, rolesMap] of Object.entries<any>(rawData)) {
+            normalized[String(champKey)] = {};
+            for (const [roleKey, metrics] of Object.entries<any>(rolesMap || {})) {
+              const r = normalizeRole(roleKey);
+              normalized[String(champKey)][r] = {
+                playRate: Number(metrics?.playRate ?? metrics?.pickRate ?? 0),
+                winRate: metrics?.winRate ? Number(metrics.winRate) : undefined,
+                banRate: metrics?.banRate ? Number(metrics.banRate) : undefined,
+              };
+            }
+          }
+          const payload = { source: 'meraki-championrates', data: normalized };
+          championRatesCache = { data: payload, fetchedAt: Date.now() };
+          return res.json(payload);
+        }
+      }
+    } catch {
+      // Poursuivre vers CommunityDragon
+    }
+
+    // 2. Fallback CommunityDragon client stats JS
+    const cdResp = await fetch(
+      'https://raw.communitydragon.org/latest/plugins/rcp-fe-lol-champion-statistics/global/default/rcp-fe-lol-champion-statistics.js'
+    );
+    if (cdResp.ok) {
+      const text = await cdResp.text();
+      const jsonMatch = text.match(/JSON\.parse\('([\s\S]*?)'\)/) || text.match(/exports\s*=\s*(\{[\s\S]*\})/);
+      if (jsonMatch?.[1]) {
+        const parsed = JSON.parse(jsonMatch[1].replace(/\\"/g, '"'));
+        const normalized: Record<string, Record<string, any>> = {};
+        for (const [roleKey, champMap] of Object.entries<any>(parsed || {})) {
+          const r = normalizeRole(roleKey);
+          for (const [champId, pct] of Object.entries<any>(champMap || {})) {
+            if (!normalized[champId]) normalized[champId] = {};
+            const val = typeof pct === 'number' ? pct : Number(pct?.playRate || 0);
+            normalized[champId][r] = {
+              playRate: Math.round(val * 1000) / 10,
+            };
+          }
+        }
+        const payload = { source: 'cdragon-statistics', data: normalized };
+        championRatesCache = { data: payload, fetchedAt: Date.now() };
+        return res.json(payload);
+      }
+    }
+
+    return res.json({ source: 'unavailable', data: {} });
+  } catch (err: any) {
+    console.warn('Champion rates indisponibles:', err?.message);
+    return res.json({ source: 'unavailable', data: {} });
+  }
+});
+
 // Client Google GenAI côté serveur uniquement
 const apiKey = process.env.GEMINI_API_KEY || '';
 const ai = new GoogleGenAI({
@@ -32,8 +305,8 @@ const ai = new GoogleGenAI({
 
 /**
  * Route POST /api/gemini/exotic-builds
- * Génère le Build #5 : BUILD BROKEN IA (abus d'une mécanique, d'un ratio ou d'un combo lié aux sorts réels Riot)
- * avec exactement 1 Botte + 6 Objets complets.
+ * Génère le Build #6 : BUILD BROKEN IA (abus d'une mécanique, d'un ratio ou d'un combo lié aux sorts réels Riot)
+ * avec respect strict des objets obligatoires par rôle (Atlas des mondes + évolution en Support, Familier Jungle, groupes uniques).
  */
 app.post('/api/gemini/exotic-builds', async (req, res) => {
   try {
@@ -70,21 +343,27 @@ app.post('/api/gemini/exotic-builds', async (req, res) => {
           .join('\n')
       : 'Sorts standards';
 
+    const isManaless = champion?.stats?.mp === 0 || champion?.scalingProfile?.isManaless;
+
     const systemPrompt = `Tu es un grand maître du theorycrafting sur League of Legends (patch actuel) et coach esport.
 
-MISSION EXCLUSIVE : Concevoir LE "BUILD 5 : BROKEN IA" pour "${champion.name}" (${champion.title}) au poste de ${role}.
-Ce build doit ABUSER D'UNE MÉCANIQUE PRÉCISE, d'un ratio caché, d'une interaction d'objet/sort ou d'un combo dévastateur propre au kit de ${champion.name} (ex: double proc, reset d'animation, conversion de vitesse, ratio AP/HP caché, boucle de CD infinie, interaction on-hit sur un sort).
+MISSION EXCLUSIVE : Concevoir LE "BUILD 6 : BROKEN IA" pour "${champion.name}" (${champion.title}) au poste de ${role}.
+Ce build doit ABUSER D'UNE MÉCANIQUE PRÉCISE, d'un ratio caché, d'une interaction d'objet/sort ou d'un combo dévastateur propre au kit de ${champion.name} tout en restant 100% LÉGAL dans les règles du jeu.
 
 RÈGLES STRICTES D'INVENTAIRE :
-1. 1 Objet Starter adapté à la lane ${role} (${role === 'SUPPORT' ? 'Atlas des mondes' : role === 'JUNGLE' ? 'Bébé saute-nuages ou Bébé écraseur' : 'Lame de Doran / Anneau de Doran / Bouclier de Doran'}).
-2. 1 Paire de Bottes dédiée (noms officiels LoL en français : Coques en acier, Sandales de Mercure, Chaussures de sorcier, Jambières du berserker, Bottes de lucidité, Bottes de célérité).
-3. EXACTEMENT 6 OBJETS LÉGENDAIRES COMPLETS DISTINCTS (coreItemNames = 3 premiers objets, lateItemNames = 3 derniers objets). Aucun doublon !
-4. Rédigé en FRANÇAIS avec les noms exacts officiels en français des objets et runes League of Legends.`;
+1. Starter OBLIGATOIRE selon le rôle ${role} :
+   - Si SUPPORT : "Atlas des mondes" (et choisis l'évolution support dans supportQuestItemName parmi : "Chant de sang", "Traîneau du solstice", "Opposition céleste", "Pique des royaumes de Zaz'Zak", "Faiseur de rêves"). Dans ce cas, coreItemNames = 3 objets, lateItemNames = 2 objets (5 légendaires au total + l'évolution Support + 1 Botte).
+   - Si JUNGLE : "Bébé saute-nuages", "Bébé écraseur" ou "Bébé flamme-griffe" (JAMAIS d'objet Doran en Jungle).
+   - Si TOP/MID/BOTTOM : Lame de Doran / Anneau de Doran / Bouclier de Doran / Larme de la déesse.
+2. 1 Paire de Bottes dédiée (Coques en acier, Sandales de Mercure, Chaussures de sorcier, Jambières du berserker, Bottes de lucidité, Bottes de célérité, Semelles symbiotiques).
+3. Aucun doublon et RESPECT DES GROUPES UNIQUES : max 1 Lien vital (Sterak/Malmortius/Arc-bouclier/Séraphin), max 1 % Pénétration d'armure (Dominik/Rappel mortel/Serylda/Couperet noir/Terminus), max 1 % Pénétration magique (Bâton du vide/Cryptofleur), max 1 Lame enchantée (Trinité/Fléau de liche/Gantelet givrant/Chant de sang), max 1 Hydre.
+4. ${isManaless ? `${champion.name} n'a PAS de mana : INTERDICTION stricte d'objets avec Mana (Luden, Séraphin, Muramana, Torche noire, Malfaisance, Cœur gelé).` : 'Respecte le profil de mana du champion.'}
+5. Rédigé en FRANÇAIS avec les noms exacts officiels en français des objets et runes League of Legends.`;
 
     const userPrompt = `Champion CIBLE : ${champion.name} (${champion.title})
 Rôle / Lane : ${role}
-Profil de dégâts : ${champion.damageProfile || 'Standard'}
-Stats de base : PV ${champion.stats?.hp}, AD ${champion.stats?.attackdamage}, AS ${champion.stats?.attackspeed}, Armure ${champion.stats?.armor}, MS ${champion.stats?.movespeed}
+Profil de dégâts : ${champion.damageProfile || 'Standard'} (${champion.attackType || 'Standard'})
+Stats de base : PV ${champion.stats?.hp}, Mana ${champion.stats?.mp}, AD ${champion.stats?.attackdamage}, AS ${champion.stats?.attackspeed}, Armure ${champion.stats?.armor}, MS ${champion.stats?.movespeed}
 
 Kit officiel Riot de ${champion.name} :
 ${spellsSummary}
@@ -97,7 +376,7 @@ Analyse ennemie : ${
         : 'Standard'
     }
 
-Retourne un tableau JSON contenant 1 seul objet (le Build 5 Broken IA) respectant strictement le schéma.`;
+Retourne un tableau JSON contenant 1 seul objet (le Build 6 Broken IA) respectant strictement le schéma.`;
 
     let response;
     try {
@@ -119,6 +398,7 @@ Retourne un tableau JSON contenant 1 seul objet (le Build 5 Broken IA) respectan
                 winCondition: { type: Type.STRING },
                 powerSpikes: { type: Type.ARRAY, items: { type: Type.STRING } },
                 starterItemName: { type: Type.STRING },
+                supportQuestItemName: { type: Type.STRING },
                 bootsName: { type: Type.STRING },
                 coreItemNames: { type: Type.ARRAY, items: { type: Type.STRING } },
                 lateItemNames: { type: Type.ARRAY, items: { type: Type.STRING } },
