@@ -8,7 +8,7 @@ import { Header } from './components/Header';
 import { DraftArena, ActiveSlotType } from './components/DraftArena';
 import { ChampionGrid } from './components/ChampionGrid';
 import { BuildsViewer } from './components/BuildsViewer';
-import { StatsExplorer } from './components/StatsExplorer';
+import { EngineExplainer } from './components/EngineExplainer';
 import { DraftSuggestionsModal } from './components/DraftSuggestionsModal';
 import { ApiKeyModal } from './components/ApiKeyModal';
 import { GitHubPagesGuideModal } from './components/GitHubPagesGuideModal';
@@ -63,6 +63,7 @@ export default function App() {
   // Builds actuels
   const [builds, setBuilds] = useState<LoLBuild[]>([]);
   const [isGeneratingAi, setIsGeneratingAi] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
 
   // Modals
   const [isSuggestionsModalOpen, setIsSuggestionsModalOpen] = useState(false);
@@ -168,44 +169,60 @@ export default function App() {
     return buildEngine.analyzeComp(draft);
   }, [draft]);
 
-  // Génération instantanée et locale des 5 builds (SANS aucun appel réseau ni API automatique)
+  // Génération instantanée et locale des 5 builds (1-4 Riot/CDragon + 5 aperçu Broken avant clic IA)
   const generateAllBuilds = useCallback((champ: LoLChampion, currentDraft: DraftState, targetRole?: LoLRole) => {
     if (!champ) return;
     const effectiveRole = targetRole || currentDraft.playerRole;
 
-    // Hydrater à la demande les vrais sorts officiels du champion depuis DDragon
-    riotDataService.fetchChampionDetailedSpells(champ.id).catch(() => {});
+    setAiError(null);
+    setBuilds(buildEngine.generateAllBuilds(champ, currentDraft, effectiveRole));
 
-    // 1. Builds 1 (Méta Pure), 2 (Orienté Défense), 3 (Orienté Offensif) immédiats adaptés à la lane
-    const baseBuilds = buildEngine.generateAlgorithmicBuilds(champ, currentDraft, effectiveRole);
-    // 2. Builds 4 (Exotique Viable) et 5 (Signature Cheese) issus de la base theorycrafting hors-ligne
-    const fallbacks = buildEngine.getFallbackExoticBuilds(champ, effectiveRole);
-    setBuilds([...baseBuilds, ...fallbacks]);
+    // Hydrater les sorts officiels DDragon + profil tactique CommunityDragon puis rafraîchir le scoring
+    riotDataService
+      .fetchChampionDetailedSpells(champ.id)
+      .then(hydrated => {
+        if (hydrated) {
+          setBuilds(prev => {
+            const refreshed = buildEngine.generateAllBuilds(hydrated, currentDraft, effectiveRole);
+            // Préserver un éventuel Build 5 Broken déjà généré par l'IA pour ce même champion/rôle
+            const existingAi = prev[4];
+            if (existingAi && existingAi.isAiGenerated && existingAi.id.startsWith(`${hydrated.id}-broken-ai-${effectiveRole.toLowerCase()}`)) {
+              refreshed[4] = existingAi;
+            }
+            return refreshed;
+          });
+        }
+      })
+      .catch(() => {});
   }, []);
 
-  // Optimisation manuelle et ciblée via l'IA Gemini (déclenchée UNIQUEMENT sur clic explicite de l'utilisateur)
-  const handleOptimizeWithAi = useCallback(async () => {
+  // Génération manuelle du Build #5 Broken IA (déclenchée uniquement sur clic bouton pour économiser le quota)
+  const handleGenerateBrokenAiBuild = useCallback(async () => {
     if (!draft.playerChampion || isGeneratingAi) return;
     soundEffects.playSelect();
     setIsGeneratingAi(true);
+    setAiError(null);
 
     try {
       const currentCompAnalysis = buildEngine.analyzeComp(draft);
-      const aiExoticBuilds = await geminiService.generateExoticBuilds(
+      const { build: aiBrokenBuild, error } = await geminiService.generateBrokenAiBuild(
         draft.playerChampion,
         draft.playerRole,
         draft,
-        currentCompAnalysis
+        currentCompAnalysis,
+        true
       );
 
-      if (aiExoticBuilds && aiExoticBuilds.length >= 2) {
-        setBuilds(prev => {
-          const base = prev.slice(0, 3);
-          return [...base, aiExoticBuilds[0], aiExoticBuilds[1]];
-        });
+      if (error) {
+        setAiError(error);
       }
-    } catch (err) {
-      console.warn('Erreur optimisation manuelle Gemini:', err);
+
+      setBuilds(prev => {
+        if (prev.length < 4) return prev;
+        return [...prev.slice(0, 4), aiBrokenBuild];
+      });
+    } catch (err: any) {
+      setAiError(err?.message || 'Erreur lors de la génération IA.');
     } finally {
       setIsGeneratingAi(false);
     }
@@ -261,6 +278,9 @@ export default function App() {
       };
       if (team === 'allies' && prev.playerRole === role) {
         newDraft.playerChampion = null;
+        setBuilds([]);
+      } else if (newDraft.playerChampion) {
+        generateAllBuilds(newDraft.playerChampion, newDraft);
       }
       return newDraft;
     });
@@ -339,6 +359,8 @@ export default function App() {
 
         if (isPlayerSlot) {
           generateAllBuilds(champ, newDraft);
+        } else if (newDraft.playerChampion) {
+          generateAllBuilds(newDraft.playerChampion, newDraft);
         }
 
         return newDraft;
@@ -409,24 +431,6 @@ export default function App() {
     }
   };
 
-  // Sélection d'un champion depuis l'explorateur de stats vers les builds
-  const handleSelectChampFromStats = (champ: LoLChampion) => {
-    setDraft(prev => {
-      const newAllies = {
-        ...prev.allies,
-        [prev.playerRole]: champ,
-      };
-      const newDraft = {
-        ...prev,
-        allies: newAllies,
-        playerChampion: champ,
-      };
-      generateAllBuilds(champ, newDraft);
-      return newDraft;
-    });
-    setActiveView('builds');
-  };
-
   // Bouton "Générer les 5 Builds"
   const handleGenerateBuildsClick = () => {
     if (draft.playerChampion) {
@@ -438,7 +442,6 @@ export default function App() {
   };
 
   const allChampions = riotDataService.getAllChampions();
-  const allItems = riotDataService.getAllItems();
 
   const activeSlotDescription = activeSlot
     ? activeSlot.type === 'pick'
@@ -513,16 +516,19 @@ export default function App() {
             />
           </div>
         ) : activeView === 'builds' ? (
-          /* Builds Viewer */
+          /* Builds Viewer (Cockpit Second Écran) */
           <div className="space-y-6 animate-in fade-in">
             {draft.playerChampion ? (
               <BuildsViewer
                 champion={draft.playerChampion}
                 currentRole={draft.playerRole}
+                draft={draft}
+                compAnalysis={compAnalysis}
                 onSelectRole={handleChangePlayerRole}
                 builds={builds}
                 isGeneratingAi={isGeneratingAi}
-                onRegenerateAiBuilds={handleOptimizeWithAi}
+                aiError={aiError}
+                onGenerateBrokenAiBuild={handleGenerateBrokenAiBuild}
               />
             ) : (
               <div className="bg-[#091428] border border-slate-800 rounded-xl p-12 text-center space-y-4">
@@ -531,11 +537,11 @@ export default function App() {
                   Aucun champion assigné pour votre rôle ({draft.playerRole})
                 </h3>
                 <p className="text-xs text-slate-400 max-w-md mx-auto">
-                  Sélectionnez un champion dans le simulateur de draft pour afficher ses 5 builds adaptatifs et synergies exotiques Gemini.
+                  Sélectionnez un champion dans le simulateur de draft pour générer les 5 builds Riot et le plan de jeu.
                 </p>
                 <button
                   onClick={() => { soundEffects.playSelect(); setActiveView('draft'); }}
-                  className="px-4 py-2 text-xs font-bold text-[#091428] bg-gradient-to-r from-[#C8AA6E] to-[#F0E6D2] rounded-lg transition-all"
+                  className="px-4 py-2 text-xs font-bold text-[#091428] bg-gradient-to-r from-[#C8AA6E] to-[#F0E6D2] rounded-lg transition-all cursor-pointer"
                 >
                   Retourner au Simulateur
                 </button>
@@ -543,12 +549,14 @@ export default function App() {
             )}
           </div>
         ) : (
-          /* Stats & Items Explorer View */
+          /* Moteur Mathématique & Arbre de Décision */
           <div className="space-y-6 animate-in fade-in">
-            <StatsExplorer
-              champions={allChampions}
-              items={allItems}
-              onSelectChampionForBuild={handleSelectChampFromStats}
+            <EngineExplainer
+              champion={draft.playerChampion}
+              role={draft.playerRole}
+              draft={draft}
+              compAnalysis={compAnalysis}
+              builds={builds}
             />
           </div>
         )}
@@ -591,7 +599,7 @@ export default function App() {
             <span>·</span>
             <span className="font-mono text-[11px] text-[#0AC8B9]">Patch Riot {patchVersion}</span>
             <span>·</span>
-            <span>Data Dragon & Gemini 3.8 Flash</span>
+            <span>Data Dragon &amp; CommunityDragon</span>
           </div>
 
           <div className="flex items-center gap-4 text-[11px]">

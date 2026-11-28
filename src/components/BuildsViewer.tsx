@@ -4,82 +4,121 @@
  */
 
 import React, { useState } from 'react';
-import { LoLBuild, LoLChampion, LoLItem, LoLRole } from '../types/lol';
-import { Sparkles, Trophy, Shield, Swords, Zap, Copy, Check, Download, RefreshCw, Layers } from 'lucide-react';
+import { LoLBuild, LoLChampion, LoLItem, LoLRole, DraftState, CompAnalysis } from '../types/lol';
+import {
+  Sparkles,
+  Trophy,
+  Shield,
+  Swords,
+  Zap,
+  Copy,
+  Check,
+  Download,
+  RefreshCw,
+  Award,
+  AlertTriangle,
+  Crosshair,
+  TrendingUp,
+  Layers,
+} from 'lucide-react';
 import { RUNE_TREES_META } from '../data/starterRunes';
 import { LoLImage } from './LoLImage';
 import { soundEffects } from '../utils/audio';
 
-const ROLES: { key: LoLRole; label: string; icon: string }[] = [
-  { key: 'TOP', label: 'Toplane', icon: '🛡️' },
-  { key: 'JUNGLE', label: 'Jungle', icon: '🌲' },
-  { key: 'MID', label: 'Midlane', icon: '⚡' },
-  { key: 'BOTTOM', label: 'Bot / ADC', icon: '🏹' },
-  { key: 'SUPPORT', label: 'Support', icon: '🤝' },
+const ROLES: { key: LoLRole; label: string }[] = [
+  { key: 'TOP', label: 'Top' },
+  { key: 'JUNGLE', label: 'Jungle' },
+  { key: 'MID', label: 'Mid' },
+  { key: 'BOTTOM', label: 'Bot' },
+  { key: 'SUPPORT', label: 'Support' },
 ];
 
 interface BuildsViewerProps {
   champion: LoLChampion;
   currentRole: LoLRole;
+  draft: DraftState;
+  compAnalysis: CompAnalysis;
   onSelectRole: (role: LoLRole) => void;
   builds: LoLBuild[];
   isGeneratingAi: boolean;
-  onRegenerateAiBuilds: () => void;
+  aiError?: string | null;
+  onGenerateBrokenAiBuild: () => void;
 }
 
 export const BuildsViewer: React.FC<BuildsViewerProps> = ({
   champion,
   currentRole,
+  draft,
+  compAnalysis,
   onSelectRole,
   builds,
   isGeneratingAi,
-  onRegenerateAiBuilds,
+  aiError,
+  onGenerateBrokenAiBuild,
 }) => {
   const [activeTab, setActiveTab] = useState<number>(0);
   const [copied, setCopied] = useState<boolean>(false);
-  const [activeItemTooltip, setActiveItemTooltip] = useState<LoLItem | null>(null);
+  const [inspectedItem, setInspectedItem] = useState<LoLItem | null>(null);
+
+  if (!builds || builds.length === 0) {
+    return null;
+  }
 
   const currentBuild = builds[activeTab] || builds[0];
+  const recommendedIndex = builds.findIndex(b => b.isRecommendedForGame);
+  const recommendedBuild = recommendedIndex >= 0 ? builds[recommendedIndex] : builds[0];
 
-  const getTabIcon = (index: number) => {
-    switch (index) {
-      case 0: return <Trophy className="w-4 h-4 text-[#C8AA6E]" />;
-      case 1: return <Shield className="w-4 h-4 text-[#0AC8B9]" />;
-      case 2: return <Swords className="w-4 h-4 text-[#E84057]" />;
-      case 3: return <Sparkles className="w-4 h-4 text-purple-400" />;
-      case 4: return <Zap className="w-4 h-4 text-amber-400" />;
-      default: return null;
+  const sixItems = (currentBuild.fullItems && currentBuild.fullItems.length > 0
+    ? currentBuild.fullItems
+    : [...(currentBuild.coreItems || []), ...(currentBuild.lateItems || [])]
+  ).slice(0, 6);
+
+  const totalGold =
+    (currentBuild.boots?.gold || 0) + sixItems.reduce((acc, item) => acc + (item?.gold || 0), 0);
+
+  const primaryTreeMeta = RUNE_TREES_META[currentBuild.runes.primaryTree] || RUNE_TREES_META.Precision;
+  const secondaryTreeMeta = RUNE_TREES_META[currentBuild.runes.secondaryTree] || RUNE_TREES_META.Resolve;
+
+  const enemyLaner = draft.enemies[currentRole];
+
+  // Déduire l'ordre de max (hors R) pour l'en-tête lisible
+  const counts: Record<'Q' | 'W' | 'E', number[]> = { Q: [], W: [], E: [] };
+  currentBuild.skillOrder.forEach((k, idx) => {
+    if (k !== 'R') counts[k].push(idx + 1);
+  });
+  const sortedMaxOrder: ('Q' | 'W' | 'E')[] = (['Q', 'W', 'E'] as ('Q' | 'W' | 'E')[]).sort((a, b) => {
+    const lastA = counts[a][counts[a].length - 1] ?? 99;
+    const lastB = counts[b][counts[b].length - 1] ?? 99;
+    return lastA - lastB;
+  });
+
+  const getTabIcon = (build: LoLBuild) => {
+    switch (build.type) {
+      case 'META':
+        return <Trophy className="w-4 h-4 text-[#C8AA6E] shrink-0" />;
+      case 'CARRY':
+        return <Crosshair className="w-4 h-4 text-[#E84057] shrink-0" />;
+      case 'BRUISER':
+        return <Swords className="w-4 h-4 text-amber-400 shrink-0" />;
+      case 'TANK':
+        return <Shield className="w-4 h-4 text-[#0AC8B9] shrink-0" />;
+      case 'BROKEN_AI':
+        return <Zap className="w-4 h-4 text-purple-400 shrink-0" />;
+      default:
+        return null;
     }
   };
 
-  // Les 6 objets complets du Full Build
-  const fullBuildItems: { slotNumber: number; label: string; item: LoLItem; isBoots?: boolean; isCore?: boolean }[] = [
-    { slotNumber: 1, label: 'Bottes', item: currentBuild.boots, isBoots: true },
-    ...(currentBuild.coreItems || []).slice(0, 3).map((item, idx) => ({
-      slotNumber: idx + 2,
-      label: `Core #${idx + 1}`,
-      item,
-      isCore: true,
-    })),
-    ...(currentBuild.lateItems || []).slice(0, 2).map((item, idx) => ({
-      slotNumber: idx + 5,
-      label: `Fin de partie #${idx + 1}`,
-      item,
-    })),
-  ].filter(s => !!s.item);
-
-  const totalGold = fullBuildItems.reduce((acc, curr) => acc + (curr.item?.gold || 0), 0);
-
   const handleCopyBuild = () => {
     soundEffects.playSelect();
-    const text = `=== BUILD ${currentBuild.title} (${champion.name}) ===
+    const text = `=== ${currentBuild.title} ===
 Type : ${currentBuild.badgeLabel}
-Condition de victoire : ${currentBuild.winCondition}
-Inventaire 6 Objets complets : ${fullBuildItems.map(s => s.item.name).join(' + ')} (Coût: ${totalGold} PO)
-Rune Principale : ${currentBuild.runes.primaryTree} (${currentBuild.runes.primaryKeystone.name})
-Rune Secondaire : ${currentBuild.runes.secondaryTree}
-Ordre des Sorts : ${currentBuild.skillOrder.slice(0, 6).join(' > ')}...
-Astuce : ${currentBuild.geminiTips.combo}`;
+Recommandé pour la game : ${currentBuild.isRecommendedForGame ? 'OUI' : 'Optionnel'}
+Botte dédiée : ${currentBuild.boots?.name}
+6 Objets complets : ${sixItems.map((it, i) => `${i + 1}. ${it.name}`).join(' > ')} (Total: ${totalGold} PO)
+Runes : ${primaryTreeMeta.name} (${currentBuild.runes.primaryKeystone.name}) / ${secondaryTreeMeta.name}
+Ordre des Sorts : R > ${sortedMaxOrder.join(' > ')}
+Combo : ${currentBuild.coachNotes?.combo || currentBuild.geminiTips.combo}`;
 
     navigator.clipboard.writeText(text);
     setCopied(true);
@@ -88,56 +127,61 @@ Astuce : ${currentBuild.geminiTips.combo}`;
 
   const handleExportJson = () => {
     soundEffects.playSelect();
-    const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(currentBuild, null, 2));
+    const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(currentBuild, null, 2));
     const downloadAnchor = document.createElement('a');
-    downloadAnchor.setAttribute("href", dataStr);
-    downloadAnchor.setAttribute("download", `lol-build-${champion.id}-${currentBuild.type.toLowerCase()}.json`);
+    downloadAnchor.setAttribute('href', dataStr);
+    downloadAnchor.setAttribute('download', `lol-build-${champion.id}-${currentBuild.type.toLowerCase()}.json`);
     document.body.appendChild(downloadAnchor);
     downloadAnchor.click();
     downloadAnchor.remove();
   };
 
-  const primaryTreeMeta = RUNE_TREES_META[currentBuild.runes.primaryTree] || RUNE_TREES_META.Precision;
-  const secondaryTreeMeta = RUNE_TREES_META[currentBuild.runes.secondaryTree] || RUNE_TREES_META.Resolve;
-
   return (
-    <div className="bg-[#091428]/95 border border-[#785A28]/40 rounded-xl p-4 sm:p-6 shadow-2xl backdrop-blur-md relative">
-      
-      {/* Top Bar : Champion Banner & Build Tabs Switcher */}
-      <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4 pb-6 border-b border-slate-800">
-        
-        {/* Champion Spotlight Info */}
-        <div className="flex items-center gap-3.5">
-          <div className="w-14 h-14 rounded-lg overflow-hidden bg-slate-900 border-2 border-[#C8AA6E] shrink-0 shadow-md">
-            <LoLImage 
-              src={champion.iconUrl} 
-              alt={champion.name} 
+    <div className="bg-[#091428] border border-slate-800 rounded-xl p-4 sm:p-6 space-y-5">
+      {/* === 1. TOP COCKPIT HEADER : CHAMPION + LANE + ACTIONS === */}
+      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 pb-4 border-b border-slate-800">
+        <div className="flex items-center gap-3.5 min-w-0">
+          <div className="w-14 h-14 rounded-lg overflow-hidden bg-slate-900 border border-[#C8AA6E]/70 shrink-0">
+            <LoLImage
+              src={champion.iconUrl}
+              alt={champion.name}
               fallbackIcon="champion"
-              className="w-full h-full object-cover" 
+              className="w-full h-full object-cover"
             />
           </div>
-          <div>
-            <div className="flex items-center gap-2">
+          <div className="min-w-0">
+            <div className="flex items-baseline gap-2 flex-wrap">
               <h2 className="text-xl sm:text-2xl font-bold text-[#F0E6D2] font-hextech tracking-wide">
                 {champion.name}
               </h2>
-              <span className="text-xs text-slate-400">· {champion.title}</span>
+              <span className="text-xs text-slate-400 truncate">{champion.title}</span>
             </div>
-            <div className="flex items-center gap-2 mt-0.5 text-xs text-slate-400">
-              <span className="text-[#0AC8B9] font-medium">{champion.roles.join(' · ')}</span>
-              <span>·</span>
-              <span>Rôle(s) : {champion.tags.join(', ')}</span>
+            <div className="flex items-center gap-2 mt-1 text-xs text-slate-400 font-mono tabular-nums flex-wrap">
+              <span className="text-[#0AC8B9] font-semibold">
+                Profil {champion.damageProfile || 'AD'}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>PV {champion.stats.hp}</span>
+              <span aria-hidden="true">·</span>
+              <span>AD {champion.stats.attackdamage}</span>
+              <span aria-hidden="true">·</span>
+              <span>ARM {champion.stats.armor}</span>
+              <span aria-hidden="true">·</span>
+              <span>MS {champion.stats.movespeed}</span>
+              {enemyLaner && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-rose-300">vs {enemyLaner.name}</span>
+                </>
+              )}
             </div>
           </div>
         </div>
 
-        {/* Interactive Lane / Role Selector */}
-        <div className="flex flex-col sm:flex-row items-start sm:items-center gap-2 p-1.5 rounded-xl bg-[#050B14] border border-slate-800">
-          <span className="text-[11px] text-slate-400 font-mono px-2 font-semibold whitespace-nowrap">
-            Lane de jeu :
-          </span>
-          <div className="flex items-center gap-1 flex-wrap">
-            {ROLES.map(({ key, label, icon }) => {
+        {/* Sélecteur de Lane + Actions */}
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-1 p-1 rounded-lg bg-[#050B14] border border-slate-800">
+            {ROLES.map(({ key, label }) => {
               const isSelected = currentRole === key;
               return (
                 <button
@@ -146,253 +190,508 @@ Astuce : ${currentBuild.geminiTips.combo}`;
                     soundEffects.playSelect();
                     onSelectRole(key);
                   }}
-                  className={`flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-lg transition-all ${
+                  className={`px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     isSelected
-                      ? 'bg-gradient-to-r from-[#C8AA6E] to-[#F0E6D2] text-[#091428] font-bold shadow-md'
-                      : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+                      ? 'bg-[#C8AA6E] text-[#091428]'
+                      : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/70'
                   }`}
-                  title={`Adapter immédiatement les 5 builds pour la position ${label}`}
                 >
-                  <span className="text-xs">{icon}</span>
-                  <span>{label}</span>
+                  {label}
                 </button>
               );
             })}
           </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              onClick={handleCopyBuild}
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-200 bg-[#050B14] hover:bg-slate-800 border border-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+              <span>{copied ? 'Copié' : 'Copier'}</span>
+            </button>
+
+            <button
+              onClick={handleExportJson}
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-200 bg-[#050B14] hover:bg-slate-800 border border-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>JSON</span>
+            </button>
+
+            <button
+              onClick={() => {
+                soundEffects.playSelect();
+                setActiveTab(4);
+                onGenerateBrokenAiBuild();
+              }}
+              disabled={isGeneratingAi}
+              className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold text-[#091428] bg-[#0AC8B9] hover:brightness-110 rounded-lg transition-all disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+              title="Déclencher manuellement Gemini pour générer le Build 5 Broken (abus de mécanique)"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isGeneratingAi ? 'animate-spin' : ''}`} />
+              <span>{isGeneratingAi ? 'Analyse IA...' : 'Générer Build Broken IA'}</span>
+            </button>
+          </div>
         </div>
-
-        {/* Action Controls */}
-        <div className="flex items-center gap-2.5 w-full lg:w-auto justify-end">
-          <button
-            onClick={handleCopyBuild}
-            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-300 bg-[#111827] hover:bg-[#1E2836] border border-slate-700 rounded-lg transition-colors"
-          >
-            {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-            <span>{copied ? 'Copié !' : 'Copier'}</span>
-          </button>
-
-          <button
-            onClick={handleExportJson}
-            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-300 bg-[#111827] hover:bg-[#1E2836] border border-slate-700 rounded-lg transition-colors"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>JSON</span>
-          </button>
-
-          <button
-            onClick={() => { soundEffects.playSelect(); onRegenerateAiBuilds(); }}
-            disabled={isGeneratingAi}
-            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#091428] bg-gradient-to-r from-[#0AC8B9] to-[#005A82] hover:brightness-110 text-slate-900 rounded-lg transition-all disabled:opacity-50"
-            title="Relancer l'analyse Gemini sur les builds exotiques"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${isGeneratingAi ? 'animate-spin' : ''}`} />
-            <span>{isGeneratingAi ? 'Génération IA...' : 'Régénérer Exotiques'}</span>
-          </button>
-        </div>
-
       </div>
 
-      {/* 5 Segmented Build Tabs */}
-      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 my-5">
+      {/* === 2. BANDEAU BUILD RECOMMANDÉ POUR LA GAME === */}
+      {recommendedBuild && (
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 px-4 py-3 rounded-lg bg-[#050B14] border border-[#C8AA6E]/40">
+          <div className="flex items-start sm:items-center gap-3">
+            <Award className="w-5 h-5 text-[#C8AA6E] shrink-0 mt-0.5 sm:mt-0" />
+            <div className="text-xs leading-relaxed">
+              <span className="font-bold text-[#C8AA6E] mr-2">
+                Build recommandé pour cette game : {recommendedBuild.badgeLabel}
+              </span>
+              <span className="text-slate-300">
+                {recommendedBuild.recommendationReason ||
+                  `Adapté à la composition adverse (${compAnalysis.enemyDamageSplit.adPercentage}% AD / ${compAnalysis.enemyDamageSplit.apPercentage}% AP).`}
+              </span>
+            </div>
+          </div>
+
+          {activeTab !== recommendedIndex && recommendedIndex >= 0 && (
+            <button
+              onClick={() => {
+                soundEffects.playSelect();
+                setActiveTab(recommendedIndex);
+              }}
+              className="px-3 py-1.5 text-xs font-bold text-[#091428] bg-[#C8AA6E] hover:brightness-110 rounded-md transition-all whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Afficher le recommandé
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* === 3. SÉLECTEUR DES 5 ARCHÉTYPES DE BUILD === */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
         {builds.map((b, idx) => {
           const isActive = activeTab === idx;
-          const isExotic = idx >= 3;
+          const isBroken = b.type === 'BROKEN_AI';
 
           return (
             <button
               key={b.id || idx}
-              onClick={() => { soundEffects.playSelect(); setActiveTab(idx); }}
-              className={`p-2.5 rounded-lg border text-left transition-all ${
+              onClick={() => {
+                soundEffects.playSelect();
+                setActiveTab(idx);
+              }}
+              className={`p-3 rounded-lg border text-left transition-colors cursor-pointer ${
                 isActive
-                  ? isExotic
-                    ? 'bg-purple-950/40 border-purple-400/80 shadow-[0_0_12px_rgba(168,85,247,0.3)]'
-                    : 'bg-[#112038] border-[#C8AA6E] shadow-[0_0_12px_rgba(200,170,110,0.25)]'
-                  : 'bg-[#0D1626] border-slate-800 hover:border-slate-700'
+                  ? isBroken
+                    ? 'bg-[#16122E] border-purple-400'
+                    : 'bg-[#112038] border-[#C8AA6E]'
+                  : 'bg-[#050B14] border-slate-800 hover:border-slate-700'
               }`}
             >
-              <div className="flex items-center justify-between text-xs mb-1">
-                <span className="font-mono text-[10px] text-slate-400">BUILD #{idx + 1}</span>
-                {getTabIcon(idx)}
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                  {b.isRecommendedForGame ? 'Recommandé' : `Option ${idx + 1}`}
+                </span>
+                {getTabIcon(b)}
               </div>
-              <div className={`text-xs font-bold truncate ${isActive ? 'text-[#F0E6D2]' : 'text-slate-300'}`}>
+              <div className={`text-xs font-bold truncate ${isActive ? 'text-[#F0E6D2]' : 'text-slate-200'}`}>
                 {b.badgeLabel}
               </div>
-              <div className="text-[10px] text-slate-400 truncate mt-0.5">
-                {b.title}
-              </div>
+              <div className="text-[11px] text-slate-400 truncate mt-0.5">{b.title}</div>
             </button>
           );
         })}
       </div>
 
-      {/* Main Selected Build Showcase */}
-      <div className="space-y-6">
-        
-        {/* Header of Build */}
-        <div className="p-4 rounded-lg bg-[#050B14] border border-slate-800/80">
-          <div className="flex items-center gap-2">
-            <span className="px-2 py-0.5 text-[11px] font-bold font-mono tracking-wider uppercase rounded bg-[#C8AA6E]/20 text-[#C8AA6E] border border-[#C8AA6E]/30">
-              {currentBuild.badgeLabel}
-            </span>
-            {currentBuild.isAiGenerated && (
-              <span className="px-2 py-0.5 text-[10px] font-medium text-purple-300 bg-purple-900/30 rounded border border-purple-500/30 flex items-center gap-1">
-                <Sparkles className="w-3 h-3" /> Propulsé par Gemini 3.8 Flash pour {champion.name}
-              </span>
-            )}
-          </div>
-
-          <h3 className="text-lg font-bold text-[#F0E6D2] font-hextech mt-2">
-            {currentBuild.title}
-          </h3>
-          <p className="text-xs text-[#0AC8B9] font-medium mt-0.5">
-            {currentBuild.tagline}
-          </p>
-          <p className="text-xs text-slate-300 mt-2 leading-relaxed">
-            {currentBuild.description}
-          </p>
-
-          <div className="mt-3 pt-3 border-t border-slate-800 grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-            <div>
-              <span className="text-slate-400 font-medium">Condition de Victoire : </span>
-              <span className="text-slate-200">{currentBuild.winCondition}</span>
-            </div>
-            <div>
-              <span className="text-slate-400 font-medium">Pics de Puissance : </span>
-              <span className="text-amber-300 font-mono text-[11px]">{currentBuild.powerSpikes.join(' · ')}</span>
-            </div>
-          </div>
+      {/* Message d'information si l'IA serveur est indisponible lors d'un clic manuel */}
+      {activeTab === 4 && aiError && (
+        <div className="px-3.5 py-2.5 rounded-lg bg-amber-950/30 border border-amber-600/40 text-xs text-amber-200 flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+          <span>{aiError}</span>
         </div>
+      )}
 
-        {/* FULL 6-ITEMS INVENTORY (INVENTAIRE COMPLET FIN DE PARTIE) */}
-        <div className="space-y-3">
-          <div className="flex items-center justify-between">
-            <h4 className="text-xs font-bold text-[#C8AA6E] uppercase tracking-wider font-mono flex items-center gap-2">
-              <Layers className="w-4 h-4 text-[#C8AA6E]" />
-              <span>Inventaire Complet Fin de Partie (Full Build 6 Objets)</span>
-            </h4>
-            <span className="text-xs font-mono text-amber-400 tabular-nums">
-              Coût Total : {totalGold} PO
+      {/* === 4. EN-TÊTE SYNTHÉTIQUE DU BUILD ACTIF === */}
+      <div className="p-4 rounded-lg bg-[#050B14] border border-slate-800 space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            <h3 className="text-base sm:text-lg font-bold text-[#F0E6D2] font-hextech">
+              {currentBuild.title}
+            </h3>
+            <span className="text-xs text-slate-400 font-mono">
+              · {currentBuild.isAiGenerated ? 'Généré par Gemini IA' : 'Calculé sur stats Riot'}
             </span>
           </div>
-
-          {/* 6 Objets Alignés en Inventaire Officiel */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3 p-3 bg-[#050B14] border border-[#C8AA6E]/40 rounded-xl">
-            {fullBuildItems.map((slot) => (
-              <ItemSlot
-                key={`slot-${slot.slotNumber}-${slot.item.id}`}
-                item={slot.item}
-                label={`Slot #${slot.slotNumber} · ${slot.label}`}
-                isCore={slot.isCore}
-                isBoots={slot.isBoots}
-                onHover={setActiveItemTooltip}
-              />
-            ))}
-          </div>
-
-          {/* Starters & Alternatives Situationnelles */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-2">
-            
-            {/* Starter Items */}
-            <div className="bg-[#050B14] border border-slate-800 rounded-lg p-3">
-              <span className="text-[11px] font-mono text-slate-400 uppercase block mb-2">
-                Objets de Départ (Starter & Consommables)
+          {currentBuild.scoreBreakdown && (
+            <div className="text-xs font-mono text-slate-300 tabular-nums">
+              Rentabilité Or Moy.{' '}
+              <span className="text-[#0AC8B9] font-bold">
+                {currentBuild.scoreBreakdown.avgItemGoldEfficiency}%
               </span>
-              <div className="flex items-center gap-3">
-                {currentBuild.starterItems.map((item) => (
-                  <ItemSlot 
-                    key={`starter-${item.id}`} 
-                    item={item} 
-                    label="Starter"
-                    onHover={setActiveItemTooltip}
-                  />
-                ))}
-              </div>
-            </div>
-
-            {/* Alternatives Situationnelles */}
-            <div className="bg-[#050B14] border border-slate-800 rounded-lg p-3">
-              <span className="text-[11px] font-mono text-slate-400 uppercase block mb-2">
-                Options Situationnelles de Remplacement
-              </span>
-              <div className="flex items-center gap-3">
-                {currentBuild.situationalItems.map((item, idx) => (
-                  <ItemSlot 
-                    key={`sit-${item.id || idx}`} 
-                    item={item} 
-                    label={`Alternative #${idx + 1}`} 
-                    onHover={setActiveItemTooltip}
-                  />
-                ))}
-              </div>
-            </div>
-
-          </div>
-
-          {/* Active Item Details Infobox */}
-          {activeItemTooltip && (
-            <div className="p-3 bg-[#111827] border border-[#0AC8B9]/40 rounded-lg flex items-center justify-between text-xs animate-in fade-in">
-              <div className="flex items-center gap-3">
-                <LoLImage src={activeItemTooltip.iconUrl} alt={activeItemTooltip.name} fallbackIcon="item" className="w-8 h-8 rounded" />
-                <div>
-                  <span className="font-bold text-[#F0E6D2]">{activeItemTooltip.name}</span>
-                  <span className="text-amber-400 font-mono ml-2 tabular-nums">({activeItemTooltip.gold} PO)</span>
-                  <p className="text-slate-300 text-[11px] mt-0.5">{activeItemTooltip.description}</p>
-                </div>
-              </div>
-              <button onClick={() => setActiveItemTooltip(null)} className="text-slate-500 hover:text-slate-300">
-                Fermer
-              </button>
             </div>
           )}
         </div>
 
-        {/* Runes & Skill Order Grid */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          
-          {/* Runes Breakdown */}
-          <div className="bg-[#050B14] border border-slate-800 rounded-lg p-4 space-y-3">
-            <h4 className="text-xs font-bold text-[#C8AA6E] uppercase tracking-wider font-mono">
-              Configuration Complète des Runes
-            </h4>
+        <p className="text-xs text-[#0AC8B9] font-medium">
+          {currentBuild.mechanicAbused ? `Mécanique exploitée : ${currentBuild.mechanicAbused}` : currentBuild.tagline}
+        </p>
+        <p className="text-xs text-slate-300 leading-relaxed">{currentBuild.description}</p>
 
-            <div className="grid grid-cols-2 gap-4">
-              
-              {/* Primary Tree */}
-              <div className="p-3 rounded-lg bg-[#091428] border border-slate-800">
-                <div className="flex items-center gap-2 mb-2">
-                  <LoLImage src={primaryTreeMeta.iconUrl} alt={primaryTreeMeta.name} fallbackIcon="rune" className="w-5 h-5" />
-                  <span className="text-xs font-bold text-[#F0E6D2] font-hextech">{primaryTreeMeta.name}</span>
-                </div>
+        <div className="pt-2 border-t border-slate-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+          <div>
+            <span className="text-slate-400">Condition de victoire : </span>
+            <span className="text-slate-200">{currentBuild.winCondition}</span>
+          </div>
+          <div className="font-mono text-[11px] text-amber-300">
+            {currentBuild.powerSpikes.join(' · ')}
+          </div>
+        </div>
+      </div>
 
-                {/* Keystone */}
-                <div className="flex items-center gap-2.5 p-2 rounded bg-[#112038] border border-[#C8AA6E]/40 mb-2">
-                  <LoLImage 
-                    src={currentBuild.runes.primaryKeystone.iconUrl} 
-                    alt={currentBuild.runes.primaryKeystone.name} 
-                    fallbackIcon="rune"
-                    fallbackText={currentBuild.runes.primaryKeystone.name}
-                    className="w-8 h-8 rounded shrink-0 object-contain" 
-                  />
-                  <div>
-                    <span className="text-xs font-bold text-[#C8AA6E] block">
-                      {currentBuild.runes.primaryKeystone.name}
+      {/* === 5. INVENTAIRE COMPLET : 1 BOTTE DÉDIÉE + 6 OBJETS COMPLETS === */}
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h4 className="text-xs font-bold text-[#C8AA6E] uppercase tracking-wider font-mono flex items-center gap-2">
+            <Layers className="w-4 h-4 text-[#C8AA6E]" />
+            <span>Équipement Final : 1 Botte Dédiée + 6 Objets Complets</span>
+          </h4>
+          <div className="text-xs font-mono text-amber-400 tabular-nums">
+            Coût Total (6+1) : {totalGold.toLocaleString('fr-FR')} PO
+          </div>
+        </div>
+
+        {/* 7 Slots : 1 Botte + 6 Objets */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5 p-3 bg-[#050B14] border border-slate-800 rounded-xl">
+          {currentBuild.boots && (
+            <ItemSlotCard
+              item={currentBuild.boots}
+              slotTag="Botte"
+              isBoots
+              isInspected={inspectedItem?.id === currentBuild.boots.id}
+              onInspect={setInspectedItem}
+            />
+          )}
+          {sixItems.map((item, idx) => (
+            <ItemSlotCard
+              key={`full-${idx}-${item.id}`}
+              item={item}
+              slotTag={`Objet #${idx + 1}`}
+              isCore={idx < 3}
+              isInspected={inspectedItem?.id === item.id}
+              onInspect={setInspectedItem}
+            />
+          ))}
+        </div>
+
+        {/* Inspecteur d'objet au clic */}
+        {inspectedItem && (
+          <div className="p-3 bg-[#050B14] border border-[#0AC8B9]/50 rounded-lg flex items-start justify-between gap-3 text-xs">
+            <div className="flex items-start gap-3">
+              <LoLImage
+                src={inspectedItem.iconUrl}
+                alt={inspectedItem.name}
+                fallbackIcon="item"
+                className="w-10 h-10 rounded border border-slate-700 shrink-0"
+              />
+              <div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="font-bold text-[#F0E6D2]">{inspectedItem.name}</span>
+                  <span className="text-amber-400 font-mono tabular-nums">{inspectedItem.gold} PO</span>
+                  {inspectedItem.goldEfficiency && (
+                    <span className="text-[#0AC8B9] font-mono tabular-nums">
+                      · Gold Efficiency {inspectedItem.goldEfficiency}%
                     </span>
-                    <span className="text-[10px] text-slate-300 line-clamp-2">
-                      {currentBuild.runes.primaryKeystone.description}
+                  )}
+                </div>
+                <p className="text-slate-300 text-[11px] mt-1 leading-relaxed whitespace-pre-line">
+                  {inspectedItem.description}
+                </p>
+              </div>
+            </div>
+            <button
+              onClick={() => setInspectedItem(null)}
+              className="text-slate-400 hover:text-white text-xs px-2 py-1 cursor-pointer shrink-0"
+            >
+              Fermer
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* === 6. ORDRE DE PRIORITÉ D'ACHAT & OBJETS SPÉCIFIQUES À CETTE GAME === */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        {/* Ordre de Priorité d'Achat (7 étapes numérotées) */}
+        <div className="lg:col-span-7 bg-[#050B14] border border-slate-800 rounded-xl p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <h4 className="text-xs font-bold text-[#C8AA6E] uppercase tracking-wider font-mono flex items-center gap-2">
+              <TrendingUp className="w-4 h-4 text-[#C8AA6E]" />
+              <span>Ordre de Priorité d'Achat</span>
+            </h4>
+            <span className="text-[11px] font-mono text-slate-400">Starter → Botte → #1 à #6</span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {currentBuild.buyPriority.map(step => (
+              <button
+                key={`${step.step}-${step.item.id}`}
+                onClick={() => setInspectedItem(step.item)}
+                className="flex items-center gap-2.5 p-2 rounded-lg bg-[#091428] border border-slate-800 hover:border-slate-600 text-left transition-colors cursor-pointer"
+              >
+                <span className="w-6 h-6 rounded bg-[#112038] text-[#C8AA6E] font-mono text-xs font-bold flex items-center justify-center shrink-0 tabular-nums">
+                  {step.step}
+                </span>
+                <LoLImage
+                  src={step.item.iconUrl}
+                  alt={step.item.name}
+                  fallbackIcon="item"
+                  className="w-8 h-8 rounded border border-slate-700 shrink-0"
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[#F0E6D2] truncate">{step.item.name}</span>
+                    <span className="text-[11px] font-mono text-amber-400 tabular-nums shrink-0">
+                      {step.goldTarget} PO
                     </span>
                   </div>
+                  <div className="text-[10px] text-slate-400 truncate">
+                    {step.phase} · {step.reason}
+                  </div>
+                </div>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Catégorie d'Objet Spécifique à la Game en Cours */}
+        <div className="lg:col-span-5 bg-[#050B14] border border-slate-800 rounded-xl p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <h4 className="text-xs font-bold text-[#0AC8B9] uppercase tracking-wider font-mono flex items-center gap-2">
+              <Crosshair className="w-4 h-4 text-[#0AC8B9]" />
+              <span>Objets Spécifiques à cette Game</span>
+            </h4>
+            <span className="text-[11px] font-mono text-slate-400">Basé sur la draft</span>
+          </div>
+
+          <div className="space-y-2">
+            {currentBuild.gameSpecificItems.map((rec, idx) => (
+              <button
+                key={`${rec.threatTag}-${rec.item.id}-${idx}`}
+                onClick={() => setInspectedItem(rec.item)}
+                className="w-full flex items-start gap-3 p-2.5 rounded-lg bg-[#091428] border border-slate-800 hover:border-[#0AC8B9]/60 text-left transition-colors cursor-pointer"
+              >
+                <LoLImage
+                  src={rec.item.iconUrl}
+                  alt={rec.item.name}
+                  fallbackIcon="item"
+                  className="w-9 h-9 rounded border border-slate-700 shrink-0 mt-0.5"
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-[#F0E6D2] truncate">
+                      {rec.item.name}
+                    </span>
+                    <span
+                      className={`text-[10px] font-mono font-bold shrink-0 ${
+                        rec.priority === 'CRITIQUE'
+                          ? 'text-rose-400'
+                          : rec.priority === 'HAUTE'
+                          ? 'text-amber-300'
+                          : 'text-[#0AC8B9]'
+                      }`}
+                    >
+                      {rec.priority}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-[#0AC8B9] font-medium truncate">
+                    {rec.category} · Cible : {rec.triggeredBy.join(', ')}
+                  </div>
+                  <p className="text-[11px] text-slate-300 mt-0.5 leading-snug">{rec.reason}</p>
+                </div>
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* === 7. ORDRE DES SORTS ULTRA-LISIBLE (MATRICE 4×18) + RUNES === */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+        {/* Matrice Sorts 4 x 18 */}
+        <div className="xl:col-span-7 bg-[#050B14] border border-slate-800 rounded-xl p-4 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <h4 className="text-xs font-bold text-[#C8AA6E] uppercase tracking-wider font-mono">
+              Ordre des Sorts · Lecture Rapide (Niveaux 1 à 18)
+            </h4>
+            <div className="flex items-center gap-1.5 text-xs font-mono font-bold">
+              <span className="text-slate-400 font-normal">Priorité :</span>
+              <span className="text-amber-300">R</span>
+              <span className="text-slate-500">&gt;</span>
+              {sortedMaxOrder.map((k, idx) => (
+                <React.Fragment key={k}>
+                  <span
+                    className={
+                      k === 'Q' ? 'text-sky-300' : k === 'W' ? 'text-emerald-300' : 'text-violet-300'
+                    }
+                  >
+                    {k}
+                  </span>
+                  {idx < sortedMaxOrder.length - 1 && <span className="text-slate-500">&gt;</span>}
+                </React.Fragment>
+              ))}
+            </div>
+          </div>
+
+          {/* Tableau Matriciel 4 lignes (Q, W, E, R) x 18 niveaux */}
+          <div className="overflow-x-auto">
+            <div className="min-w-[540px] space-y-1.5">
+              {/* En-tête Niveaux 1..18 */}
+              <div className="grid grid-cols-[120px_repeat(18,minmax(0,1fr))] gap-1 items-center text-[10px] font-mono text-slate-500 tabular-nums">
+                <span className="pl-1">Compétence</span>
+                {Array.from({ length: 18 }, (_, i) => i + 1).map(lvl => (
+                  <span key={lvl} className="text-center">
+                    {lvl}
+                  </span>
+                ))}
+              </div>
+
+              {(['Q', 'W', 'E', 'R'] as const).map(spellKey => {
+                const spellInfo = champion.spells.find(s => s.key === spellKey);
+                const activeBg =
+                  spellKey === 'R'
+                    ? 'bg-amber-400 text-[#091428] border-amber-300'
+                    : spellKey === 'Q'
+                    ? 'bg-sky-400 text-[#091428] border-sky-300'
+                    : spellKey === 'W'
+                    ? 'bg-emerald-400 text-[#091428] border-emerald-300'
+                    : 'bg-violet-400 text-[#091428] border-violet-300';
+
+                return (
+                  <div
+                    key={spellKey}
+                    className="grid grid-cols-[120px_repeat(18,minmax(0,1fr))] gap-1 items-center"
+                  >
+                    <div className="flex items-center gap-2 min-w-0 pr-1">
+                      {spellInfo?.iconUrl && (
+                        <LoLImage
+                          src={spellInfo.iconUrl}
+                          alt={spellInfo.name}
+                          fallbackIcon="champion"
+                          className="w-6 h-6 rounded border border-slate-700 shrink-0"
+                        />
+                      )}
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-bold text-[#F0E6D2] truncate">
+                          {spellKey} · {spellInfo?.name || spellKey}
+                        </div>
+                      </div>
+                    </div>
+
+                    {Array.from({ length: 18 }, (_, idx) => {
+                      const picked = currentBuild.skillOrder[idx] === spellKey;
+                      return (
+                        <div
+                          key={idx}
+                          className={`h-7 rounded flex items-center justify-center text-[11px] font-mono font-bold border ${
+                            picked
+                              ? activeBg
+                              : 'bg-[#091428] border-slate-800/80 text-transparent'
+                          }`}
+                          title={`Niveau ${idx + 1} : Monter ${spellKey}`}
+                        >
+                          {picked ? spellKey : '·'}
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Rappel rapide CD & Coût des sorts */}
+          <div className="pt-2 border-t border-slate-800 grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+            {champion.spells
+              .filter(s => s.key !== 'P')
+              .map(spell => (
+                <div key={spell.id} className="p-2 rounded bg-[#091428] border border-slate-800 min-w-0">
+                  <div className="font-bold text-[#F0E6D2] truncate">
+                    {spell.key} · {spell.name}
+                  </div>
+                  <div className="text-[10px] font-mono text-slate-400 truncate mt-0.5">
+                    CD: {spell.cooldown || 'N/A'}
+                  </div>
+                </div>
+              ))}
+          </div>
+        </div>
+
+        {/* Runes Compactes */}
+        <div className="xl:col-span-5 bg-[#050B14] border border-slate-800 rounded-xl p-4 space-y-3">
+          <h4 className="text-xs font-bold text-[#C8AA6E] uppercase tracking-wider font-mono">
+            Page de Runes Complète
+          </h4>
+
+          <div className="grid grid-cols-2 gap-3">
+            {/* Branche Principale */}
+            <div className="p-3 rounded-lg bg-[#091428] border border-slate-800 space-y-2">
+              <div className="flex items-center gap-2">
+                <LoLImage
+                  src={primaryTreeMeta.iconUrl}
+                  alt={primaryTreeMeta.name}
+                  fallbackIcon="rune"
+                  className="w-5 h-5"
+                />
+                <span className="text-xs font-bold text-[#F0E6D2]">{primaryTreeMeta.name}</span>
+              </div>
+
+              <div className="flex items-center gap-2 p-2 rounded bg-[#112038] border border-[#C8AA6E]/40">
+                <LoLImage
+                  src={currentBuild.runes.primaryKeystone.iconUrl}
+                  alt={currentBuild.runes.primaryKeystone.name}
+                  fallbackIcon="rune"
+                  className="w-8 h-8 rounded shrink-0 object-contain"
+                />
+                <div className="min-w-0">
+                  <span className="text-xs font-bold text-[#C8AA6E] block truncate">
+                    {currentBuild.runes.primaryKeystone.name}
+                  </span>
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                {currentBuild.runes.primarySlots.map((slot, idx) => (
+                  <div key={idx} className="flex items-center gap-2 text-[11px] text-slate-300">
+                    <LoLImage
+                      src={slot.iconUrl}
+                      alt={slot.name}
+                      fallbackIcon="rune"
+                      className="w-4 h-4 rounded-full shrink-0 object-contain"
+                    />
+                    <span className="truncate">{slot.name}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Branche Secondaire + Éclats */}
+            <div className="p-3 rounded-lg bg-[#091428] border border-slate-800 flex flex-col justify-between gap-2">
+              <div className="space-y-2">
+                <div className="flex items-center gap-2">
+                  <LoLImage
+                    src={secondaryTreeMeta.iconUrl}
+                    alt={secondaryTreeMeta.name}
+                    fallbackIcon="rune"
+                    className="w-5 h-5"
+                  />
+                  <span className="text-xs font-bold text-[#F0E6D2]">{secondaryTreeMeta.name}</span>
                 </div>
 
-                {/* Primary Slots */}
-                <div className="space-y-1.5">
-                  {currentBuild.runes.primarySlots.map((slot, idx) => (
-                    <div key={idx} className="flex items-center gap-2 text-[11px] text-slate-300 py-0.5">
-                      <LoLImage 
-                        src={slot.iconUrl} 
-                        alt={slot.name} 
+                <div className="space-y-1">
+                  {currentBuild.runes.secondarySlots.map((slot, idx) => (
+                    <div key={idx} className="flex items-center gap-2 text-[11px] text-slate-300">
+                      <LoLImage
+                        src={slot.iconUrl}
+                        alt={slot.name}
                         fallbackIcon="rune"
-                        fallbackText={slot.name}
-                        className="w-4 h-4 rounded-full shrink-0 object-contain" 
+                        className="w-4 h-4 rounded-full shrink-0 object-contain"
                       />
                       <span className="truncate">{slot.name}</span>
                     </div>
@@ -400,164 +699,129 @@ Astuce : ${currentBuild.geminiTips.combo}`;
                 </div>
               </div>
 
-              {/* Secondary Tree & Shards */}
-              <div className="p-3 rounded-lg bg-[#091428] border border-slate-800 flex flex-col justify-between">
-                <div>
-                  <div className="flex items-center gap-2 mb-2">
-                    <LoLImage src={secondaryTreeMeta.iconUrl} alt={secondaryTreeMeta.name} fallbackIcon="rune" className="w-5 h-5" />
-                    <span className="text-xs font-bold text-[#F0E6D2] font-hextech">{secondaryTreeMeta.name}</span>
-                  </div>
-
-                  <div className="space-y-1.5 mb-3">
-                    {currentBuild.runes.secondarySlots.map((slot, idx) => (
-                      <div key={idx} className="flex items-center gap-2 text-[11px] text-slate-300 py-0.5">
-                        <LoLImage 
-                          src={slot.iconUrl} 
-                          alt={slot.name} 
-                          fallbackIcon="rune"
-                          fallbackText={slot.name}
-                          className="w-4 h-4 rounded-full shrink-0 object-contain" 
-                        />
-                        <span className="truncate">{slot.name}</span>
-                      </div>
-                    ))}
-                  </div>
+              <div className="pt-2 border-t border-slate-800 text-[10px] text-slate-400 space-y-0.5">
+                <div className="truncate">
+                  <span className="text-[#C8AA6E]">Attaque :</span> {currentBuild.runes.shards.offense}
                 </div>
-
-                {/* Shards */}
-                <div className="pt-2 border-t border-slate-800 text-[10px] text-slate-400 space-y-1">
-                  <div><span className="text-[#C8AA6E]">Attaque :</span> {currentBuild.runes.shards.offense}</div>
-                  <div><span className="text-[#0AC8B9]">Flex :</span> {currentBuild.runes.shards.flex}</div>
-                  <div><span className="text-emerald-400">Défense :</span> {currentBuild.runes.shards.defense}</div>
+                <div className="truncate">
+                  <span className="text-[#0AC8B9]">Flex :</span> {currentBuild.runes.shards.flex}
                 </div>
-
+                <div className="truncate">
+                  <span className="text-emerald-400">Défense :</span> {currentBuild.runes.shards.defense}
+                </div>
               </div>
-
-            </div>
-          </div>
-
-          {/* Skill Order (Levels 1 to 18) */}
-          <div className="bg-[#050B14] border border-slate-800 rounded-lg p-4 space-y-3">
-            <div className="flex items-center justify-between">
-              <h4 className="text-xs font-bold text-[#C8AA6E] uppercase tracking-wider font-mono">
-                Ordre de Max des Sorts (Niveaux 1 à 18)
-              </h4>
-              <span className="text-[11px] text-slate-400 font-mono">
-                Priorité : {currentBuild.skillOrder[0]} &gt; {currentBuild.skillOrder[1]} &gt; {currentBuild.skillOrder[2]}
-              </span>
-            </div>
-
-            <div className="grid grid-cols-6 sm:grid-cols-9 gap-1.5 text-center">
-              {currentBuild.skillOrder.map((spellKey, idx) => {
-                const level = idx + 1;
-                const isUlt = spellKey === 'R';
-
-                return (
-                  <div
-                    key={level}
-                    className={`p-1.5 rounded border flex flex-col items-center justify-center ${
-                      isUlt
-                        ? 'bg-amber-950/40 border-amber-500/80 text-amber-300 font-bold'
-                        : spellKey === 'Q'
-                        ? 'bg-blue-950/30 border-blue-600/50 text-blue-300'
-                        : spellKey === 'W'
-                        ? 'bg-emerald-950/30 border-emerald-600/50 text-emerald-300'
-                        : 'bg-purple-950/30 border-purple-600/50 text-purple-300'
-                    }`}
-                  >
-                    <span className="text-[9px] text-slate-400 font-mono">Lv.{level}</span>
-                    <span className="text-sm font-bold font-mono">{spellKey}</span>
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* Spell Descriptions Quick View */}
-            <div className="mt-3 pt-3 border-t border-slate-800 grid grid-cols-2 gap-2 text-[11px] text-slate-300">
-              {champion.spells.filter(s => s.key !== 'P').map(spell => (
-                <div key={spell.id} className="flex items-center gap-2">
-                  <span className="w-4 h-4 rounded bg-slate-800 text-[10px] font-bold flex items-center justify-center font-mono">
-                    {spell.key}
-                  </span>
-                  <span className="truncate">{spell.name}</span>
-                </div>
-              ))}
-            </div>
-
-          </div>
-
-        </div>
-
-        {/* Gemini Tactical Advice & Combo Secrets */}
-        <div className="p-4 rounded-lg bg-gradient-to-r from-[#111827] via-[#091428] to-[#111827] border border-purple-500/30 space-y-2.5">
-          <div className="flex items-center gap-2 text-xs font-bold text-purple-300 uppercase tracking-wider font-mono">
-            <Sparkles className="w-4 h-4 text-purple-400" />
-            <span>Conseils Stratégiques & Astuce Combo pour {champion.name} (Gemini Coach)</span>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-            <div className="p-2.5 rounded bg-[#050B14]/70 border border-slate-800">
-              <span className="text-amber-400 font-semibold block mb-1">🎯 Mécanique & Combo ({champion.name}) :</span>
-              <p className="text-slate-300 leading-relaxed text-[11px]">{currentBuild.geminiTips.combo}</p>
-            </div>
-            
-            <div className="p-2.5 rounded bg-[#050B14]/70 border border-slate-800">
-              <span className="text-[#0AC8B9] font-semibold block mb-1">🤝 Synergie Déterminante :</span>
-              <p className="text-slate-300 leading-relaxed text-[11px]">{currentBuild.geminiTips.synergyHook}</p>
-            </div>
-
-            <div className="p-2.5 rounded bg-[#050B14]/70 border border-slate-800">
-              <span className="text-[#E84057] font-semibold block mb-1">⚠️ Piège à Éviter :</span>
-              <p className="text-slate-300 leading-relaxed text-[11px]">{currentBuild.geminiTips.warningTrap}</p>
             </div>
           </div>
         </div>
-
       </div>
 
+      {/* === 8. CONSEILS COACH SECOND ÉCRAN POUR LA GAME === */}
+      <div className="bg-[#050B14] border border-slate-800 rounded-xl p-4 space-y-3">
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <h4 className="text-xs font-bold text-[#0AC8B9] uppercase tracking-wider font-mono flex items-center gap-2">
+            <Sparkles className="w-4 h-4 text-[#0AC8B9]" />
+            <span>Plan de Jeu & Conseils Coach pour cette Game</span>
+          </h4>
+          <span className="text-[11px] font-mono text-slate-400">
+            Lecture rapide second écran · {champion.name} ({currentRole})
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3 text-xs">
+          <div className="p-3 rounded-lg bg-[#091428] border border-slate-800 space-y-1">
+            <div className="text-[11px] font-mono font-bold text-[#0AC8B9] uppercase">
+              01 · Phase de Lane (Lv 1-5)
+            </div>
+            <p className="text-slate-200 text-xs leading-relaxed">
+              {currentBuild.coachNotes?.earlyPlan}
+            </p>
+          </div>
+
+          <div className="p-3 rounded-lg bg-[#091428] border border-slate-800 space-y-1">
+            <div className="text-[11px] font-mono font-bold text-[#C8AA6E] uppercase">
+              02 · Plan Matchup Direct
+            </div>
+            <p className="text-slate-200 text-xs leading-relaxed">
+              {currentBuild.coachNotes?.matchupPlan}
+            </p>
+          </div>
+
+          <div className="p-3 rounded-lg bg-[#091428] border border-slate-800 space-y-1">
+            <div className="text-[11px] font-mono font-bold text-amber-300 uppercase">
+              03 · Combo & Exécution
+            </div>
+            <p className="text-slate-200 text-xs leading-relaxed">
+              {currentBuild.coachNotes?.combo || currentBuild.geminiTips.combo}
+            </p>
+          </div>
+
+          <div className="p-3 rounded-lg bg-[#091428] border border-slate-800 space-y-1">
+            <div className="text-[11px] font-mono font-bold text-rose-400 uppercase">
+              04 · Teamfight & Piège à Éviter
+            </div>
+            <p className="text-slate-200 text-xs leading-relaxed">
+              {currentBuild.coachNotes?.teamfightPlan}{' '}
+              <span className="text-rose-300">
+                Attention : {currentBuild.coachNotes?.warningTrap || currentBuild.geminiTips.warningTrap}
+              </span>
+            </p>
+          </div>
+        </div>
+      </div>
     </div>
   );
 };
 
-interface ItemSlotProps {
+interface ItemSlotCardProps {
   item: LoLItem;
-  label: string;
+  slotTag: string;
   isCore?: boolean;
   isBoots?: boolean;
-  onHover: (item: LoLItem) => void;
+  isInspected?: boolean;
+  onInspect: (item: LoLItem) => void;
 }
 
-const ItemSlot: React.FC<ItemSlotProps> = ({ item, label, isCore, isBoots, onHover }) => {
+const ItemSlotCard: React.FC<ItemSlotCardProps> = ({
+  item,
+  slotTag,
+  isCore,
+  isBoots,
+  isInspected,
+  onInspect,
+}) => {
   return (
     <button
-      onClick={() => onHover(item)}
-      className={`group relative flex flex-col items-center p-2 rounded-lg border transition-all text-center w-full ${
-        isCore
-          ? 'bg-[#112038] border-[#C8AA6E]/80 hover:border-[#C8AA6E] shadow-sm'
+      onClick={() => onInspect(item)}
+      className={`group flex flex-col items-center p-2.5 rounded-lg border transition-colors text-center w-full cursor-pointer ${
+        isInspected
+          ? 'bg-[#13294B] border-[#0AC8B9]'
           : isBoots
-          ? 'bg-[#0F1E2E] border-[#0AC8B9]/60 hover:border-[#0AC8B9]'
-          : 'bg-[#0D1626] border-slate-800 hover:border-slate-700'
+          ? 'bg-[#0C1D2E] border-[#0AC8B9]/60 hover:border-[#0AC8B9]'
+          : isCore
+          ? 'bg-[#112038] border-[#C8AA6E]/70 hover:border-[#C8AA6E]'
+          : 'bg-[#091428] border-slate-800 hover:border-slate-600'
       }`}
       title={`${item.name} (${item.gold} PO)`}
     >
-      <div className="w-12 h-12 rounded overflow-hidden bg-slate-900 border border-slate-700 group-hover:scale-105 transition-transform">
-        <LoLImage 
-          src={item.iconUrl} 
-          alt={item.name} 
+      <div className="w-11 h-11 rounded overflow-hidden bg-slate-900 border border-slate-700">
+        <LoLImage
+          src={item.iconUrl}
+          alt={item.name}
           fallbackIcon="item"
           fallbackText={item.name}
-          className="w-full h-full object-cover" 
+          className="w-full h-full object-cover"
         />
       </div>
-      <span className="text-[10px] text-slate-400 font-mono mt-1 block truncate w-full">
-        {label}
+      <span className="text-[10px] text-slate-400 font-mono mt-1.5 block truncate w-full">
+        {slotTag}
       </span>
-      <span className="text-xs font-bold text-[#F0E6D2] truncate w-full mt-0.5">
-        {item.name}
-      </span>
-      <span className="text-[10px] text-amber-400 font-mono tabular-nums">
-        {item.gold} PO
-      </span>
+      <span className="text-xs font-bold text-[#F0E6D2] truncate w-full mt-0.5">{item.name}</span>
+      <div className="flex items-center justify-center gap-1.5 text-[10px] font-mono tabular-nums mt-0.5">
+        <span className="text-amber-400">{item.gold} PO</span>
+        {item.goldEfficiency && (
+          <span className="text-slate-400">· {item.goldEfficiency}%</span>
+        )}
+      </div>
     </button>
   );
 };

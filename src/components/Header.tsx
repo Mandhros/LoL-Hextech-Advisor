@@ -57,38 +57,38 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
 
         {/* Zone 2: Clean single-line navigation links */}
-        <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
+        <nav className="flex items-center gap-4 sm:gap-6 text-xs sm:text-sm font-medium overflow-x-auto">
           <button
             onClick={() => { soundEffects.playSelect(); onNavigate('draft'); }}
-            className={`whitespace-nowrap transition-colors py-1 border-b-2 cursor-pointer ${
+            className={`whitespace-nowrap shrink-0 transition-colors py-1 border-b-2 cursor-pointer ${
               activeView === 'draft'
                 ? 'text-[#F0E6D2] border-[#0AC8B9] font-semibold'
                 : 'text-slate-400 hover:text-slate-200 border-transparent'
             }`}
           >
-            Draft & Matchups DPM
+            Draft &amp; Matchups
           </button>
-          
+
           <button
             onClick={() => { soundEffects.playSelect(); onNavigate('builds'); }}
-            className={`whitespace-nowrap transition-colors py-1 border-b-2 cursor-pointer ${
+            className={`whitespace-nowrap shrink-0 transition-colors py-1 border-b-2 cursor-pointer ${
               activeView === 'builds'
                 ? 'text-[#F0E6D2] border-[#C8AA6E] font-semibold'
                 : 'text-slate-400 hover:text-slate-200 border-transparent'
             }`}
           >
-            Générateur 5 Builds
+            5 Builds Coach
           </button>
 
           <button
             onClick={() => { soundEffects.playSelect(); onNavigate('stats'); }}
-            className={`whitespace-nowrap transition-colors py-1 border-b-2 cursor-pointer ${
+            className={`whitespace-nowrap shrink-0 transition-colors py-1 border-b-2 cursor-pointer ${
               activeView === 'stats'
                 ? 'text-[#F0E6D2] border-[#0AC8B9] font-semibold'
                 : 'text-slate-400 hover:text-slate-200 border-transparent'
             }`}
           >
-            Base de Données & Stats
+            Moteur &amp; Décision
           </button>
         </nav>
 

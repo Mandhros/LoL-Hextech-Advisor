@@ -32,6 +32,12 @@ export interface ChampionStats {
   movespeed: number;
 }
 
+export interface ChampionTacticalInfo {
+  style: number;
+  difficulty: number;
+  damageType: 'kPhysical' | 'kMagic' | 'kMixed' | string;
+}
+
 export interface LoLChampion {
   id: string;            // e.g. 'Aatrox', 'Yasuo'
   key: string;           // numeric id e.g. '266'
@@ -44,7 +50,39 @@ export interface LoLChampion {
   splashUrl: string;
   stats: ChampionStats;
   spells: ChampionSpell[];
+  damageProfile?: 'AD' | 'AP' | 'HYBRID';
+  tacticalInfo?: ChampionTacticalInfo;
+  skillPriorityDefault?: ('Q' | 'W' | 'E')[];
 }
+
+export interface ItemStatVector {
+  ad: number;
+  ap: number;
+  hp: number;
+  armor: number;
+  mr: number;
+  as: number;         // % e.g. 35 for +35%
+  crit: number;       // % e.g. 25 for +25%
+  ah: number;         // Ability Haste
+  lethality: number;
+  armorPen: number;   // % e.g. 35
+  magicPen: number;   // % e.g. 40
+  flatMagicPen: number;
+  lifesteal: number;  // %
+  msFlat: number;
+  msPct: number;      // %
+  mana: number;
+  hsp: number;        // % Heal & Shield Power
+}
+
+export type ItemThreatTag =
+  | 'ANTI_HEAL'
+  | 'ANTI_SHIELD'
+  | 'ANTI_TANK'
+  | 'ANTI_BURST'
+  | 'ANTI_CC'
+  | 'ANTI_CRIT'
+  | 'ANTI_POKE';
 
 export interface LoLItem {
   id: string;
@@ -55,8 +93,14 @@ export interface LoLItem {
   tags: string[];
   iconUrl: string;
   stats?: Record<string, string | number>;
+  statVector?: ItemStatVector;
+  goldValue?: number;
+  goldEfficiency?: number;
+  threatTags?: ItemThreatTag[];
+  cdragonCategories?: string[];
   isBoots?: boolean;
   isStarter?: boolean;
+  depth?: number;
 }
 
 export type RuneTreeKey = 'Precision' | 'Domination' | 'Sorcery' | 'Resolve' | 'Inspiration';
@@ -86,16 +130,44 @@ export interface RuneSelection {
   };
 }
 
-export type BuildType = 
+export type BuildType =
   | 'META'
-  | 'COUNTER_SURVIVAL'
-  | 'COUNTER_PLAYSTYLE'
-  | 'EXOTIC_1'
-  | 'EXOTIC_2';
+  | 'CARRY'
+  | 'BRUISER'
+  | 'TANK'
+  | 'BROKEN_AI';
+
+export interface BuyPriorityStep {
+  step: number;
+  phase: string;
+  item: LoLItem;
+  reason: string;
+  goldTarget: number;
+}
+
+export interface GameSpecificItemRecommendation {
+  category: string;
+  threatTag: ItemThreatTag;
+  item: LoLItem;
+  triggeredBy: string[];
+  reason: string;
+  priority: 'CRITIQUE' | 'HAUTE' | 'SITUATIONNELLE';
+}
+
+export interface BuildScoreBreakdown {
+  totalScore: number;
+  kitAffinity: number;
+  goldEfficiency: number;
+  draftCounter: number;
+  allySynergy: number;
+  roleFit: number;
+  avgItemGoldEfficiency: number;
+}
 
 export interface LoLBuild {
   id: string;
   type: BuildType;
+  carryVariant?: 'ADC' | 'APC';
   badgeLabel: string;
   title: string;
   tagline: string;
@@ -103,17 +175,31 @@ export interface LoLBuild {
   winCondition: string;
   powerSpikes: string[];
   starterItems: LoLItem[];
-  boots: LoLItem;
-  coreItems: LoLItem[];        // 3 items majeurs
-  lateItems: LoLItem[];        // 2 derniers items pour le Full Build 6 objets
-  situationalItems: LoLItem[]; // 2 objets optionnels
+  boots: LoLItem;              // 1 Botte dédiée
+  coreItems: LoLItem[];        // 3 premiers objets majeurs
+  lateItems: LoLItem[];        // 3 derniers objets majeurs (= 6 objets complets au total)
+  fullItems: LoLItem[];        // 6 objets complets ordonnés (core + late)
+  situationalItems: LoLItem[]; // Options alternatives
+  buyPriority: BuyPriorityStep[];
+  gameSpecificItems: GameSpecificItemRecommendation[];
+  isRecommendedForGame?: boolean;
+  recommendationReason?: string;
+  scoreBreakdown?: BuildScoreBreakdown;
   runes: RuneSelection;
   skillOrder: ('Q' | 'W' | 'E' | 'R')[]; // 18 éléments pour les niveaux 1 à 18
+  coachNotes: {
+    earlyPlan: string;
+    matchupPlan: string;
+    teamfightPlan: string;
+    combo: string;
+    warningTrap: string;
+  };
   geminiTips: {
     combo: string;
     synergyHook: string;
     warningTrap: string;
   };
+  mechanicAbused?: string;
   isAiGenerated?: boolean;
 }
 
@@ -134,12 +220,30 @@ export interface CompAnalysis {
     apPercentage: number;
     truePercentage: number;
   };
+  allyDamageSplit?: {
+    adPercentage: number;
+    apPercentage: number;
+  };
+  allyFrontlineCount?: number;
+  allyNeedsFrontline?: boolean;
   enemyThreats: {
     heavyCc: boolean;
     heavyPoke: boolean;
     heavyDive: boolean;
     heavyTank: boolean;
     assassinBursts: boolean;
+    heavyHeal?: boolean;
+    heavyShield?: boolean;
+    heavyCrit?: boolean;
+  };
+  detectedEnemyThreatsDetailed?: {
+    heals: string[];
+    shields: string[];
+    tanks: string[];
+    burstAssassins: string[];
+    heavyCc: string[];
+    crits: string[];
+    poke: string[];
   };
   allySynergies: string[];
   suggestedFocus: string;
@@ -176,18 +280,18 @@ export type ScalingCurve = 'EARLY' | 'MID' | 'LATE' | 'HYPER' | 'BALANCED';
 export interface ChampionDpmMetrics {
   championId: string;
   role: LoLRole;
-  expectedDpm: number;          // Ex: 680 DPM
-  gd15: number;                 // Différentiel d'or moyen à 15m (ex: +320 ou -180)
-  csd15: number;                // Différentiel de sbires à 15m (ex: +8.5 ou -4.2)
-  winrate: number;              // Taux de victoire général (ex: 51.4%)
-  damageShare: number;          // % des dégâts de l'équipe (ex: 27.5%)
-  earlyDominanceScore: number;  // 0 à 100 (capacité à dominer les 10 premières minutes)
-  killPressureLv3: number;      // 0 à 100
-  killPressureLv6: number;      // 0 à 100
-  scalingProfile: ScalingCurve; // Profil de scaling
-  powerSpikes: string[];        // Ex: ['Niv 3', 'Lame du Roi Déchu', 'Niv 11']
-  keyStrengths: string[];       // Ex: ['Burst monocible', 'Priorité de vague rapide']
-  counterMatchups: Record<string, number>; // ID champion ennemi -> delta winrate (+3.5% ou -4.8%)
+  expectedDpm: number;
+  gd15: number;
+  csd15: number;
+  winrate: number;
+  damageShare: number;
+  earlyDominanceScore: number;
+  killPressureLv3: number;
+  killPressureLv6: number;
+  scalingProfile: ScalingCurve;
+  powerSpikes: string[];
+  keyStrengths: string[];
+  counterMatchups: Record<string, number>;
 }
 
 export interface MatchupDpmComparison {
@@ -196,47 +300,47 @@ export interface MatchupDpmComparison {
   role: LoLRole;
   playerMetrics: ChampionDpmMetrics;
   enemyMetrics: ChampionDpmMetrics;
-  deltaDpm: number;             // Différence de DPM projeté
-  deltaGd15: number;            // Différence attendue d'or à 15m
-  deltaCsd15: number;           // Différence attendue de creeps à 15m
-  laneAdvantagePercent: number; // Avantage estimé en % (-50% à +50%)
+  deltaDpm: number;
+  deltaGd15: number;
+  deltaCsd15: number;
+  laneAdvantagePercent: number;
   laneFavorite: 'PLAYER' | 'ENEMY' | 'EVEN';
-  tacticalKey: string;          // Conseil de jeu clé en matchup
-  dangerWindow: string;         // Fenêtre de danger adverse
-  winCondition: string;         // Condition de victoire de lane
+  tacticalKey: string;
+  dangerWindow: string;
+  winCondition: string;
 }
 
 // === IN-GAME COMPANION & SECOND SCREEN STATE ===
-export type SummonerSpellKey = 
-  | 'FLASH' 
-  | 'TELEPORT' 
-  | 'IGNITE' 
-  | 'CLEANSE' 
-  | 'GHOST' 
-  | 'EXHAUST' 
-  | 'HEAL' 
-  | 'BARRIER' 
+export type SummonerSpellKey =
+  | 'FLASH'
+  | 'TELEPORT'
+  | 'IGNITE'
+  | 'CLEANSE'
+  | 'GHOST'
+  | 'EXHAUST'
+  | 'HEAL'
+  | 'BARRIER'
   | 'SMITE';
 
 export interface SummonerSpellData {
   key: SummonerSpellKey;
   name: string;
-  baseCooldown: number; // en secondes
+  baseCooldown: number;
   iconUrl: string;
 }
 
 export interface SummonerSpellTimer {
-  id: string; // ex: 'TOP_spell1'
+  id: string;
   spellKey: SummonerSpellKey;
   role: LoLRole;
   enemyChampionId: string;
   baseCooldown: number;
-  hasLucidityBoots: boolean;  // -12 Haste invocateur
-  hasCosmicInsight: boolean;  // -18 Haste invocateur
-  currentCooldown: number;    // Temps total calculé
-  endsAtGameSec: number | null; // Heure de jeu (en sec) où le sort revient
-  remainingSec: number;       // Temps restant
-  isActive: boolean;          // true = en recharge
+  hasLucidityBoots: boolean;
+  hasCosmicInsight: boolean;
+  currentCooldown: number;
+  endsAtGameSec: number | null;
+  remainingSec: number;
+  isActive: boolean;
 }
 
 export type NeutralObjectiveKey = 'VOIDGRUBS' | 'HERALD' | 'DRAGON' | 'BARON' | 'ELDER';
@@ -244,17 +348,17 @@ export type NeutralObjectiveKey = 'VOIDGRUBS' | 'HERALD' | 'DRAGON' | 'BARON' | 
 export interface ObjectiveTimer {
   key: NeutralObjectiveKey;
   name: string;
-  spawnTimeSec: number;       // Première apparition (ex: 300 pour 5:00)
-  respawnTimeSec: number;     // Délai de réapparition (ex: 300 pour Dragon)
-  despawnTimeSec?: number;    // Heure de disparition (ex: 830 pour Héraut)
-  nextSpawnSec: number;       // Prochain spawn en heure de jeu
-  isAlive: boolean;           // Actuellement présent sur la carte
+  spawnTimeSec: number;
+  respawnTimeSec: number;
+  despawnTimeSec?: number;
+  nextSpawnSec: number;
+  isAlive: boolean;
   iconUrl: string;
   tacticalNote: string;
 }
 
 export interface InGameMatchState {
-  gameTimeSec: number;        // Horloge de la partie en secondes
+  gameTimeSec: number;
   isRunning: boolean;
   gameMode: 'MANUAL' | 'LIVE_API_SYNC';
   summonerTimers: Record<string, SummonerSpellTimer>;
@@ -264,4 +368,3 @@ export interface InGameMatchState {
   enemyChampion: LoLChampion | null;
   adaptiveItemNotes: string[];
 }
-
